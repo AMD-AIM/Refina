@@ -26,6 +26,11 @@ class RunResult:
 
 class Engine(abc.ABC):
     name: str = "engine"
+    # True when the engine emits its own stage events after downloading.
+    manages_stages: bool = False
+
+    def precheck(self, ctx: RunContext) -> None:  # noqa: B027 - optional hook
+        """Checks that must fail before anything is downloaded (keys, remote services)."""
 
     def dataset_specs(self, ctx: RunContext) -> dict[str, DatasetSpec]:
         """Declare which data locations must be resolved before :meth:`run`.

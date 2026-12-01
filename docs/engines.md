@@ -261,7 +261,8 @@ Take everything after `REFINA_EVENT ` as one JSON object.
 
 | `event` | fields | when |
 |---|---|---|
-| `stage` | `stage`: `downloading`, `training` | once when each stage starts |
+| `stage` | `stage`: `downloading`, `generating`, `training`, `uploading` (engines skip the stages they do not have) | once when each stage starts |
+| `progress` | `stage`; `generating` adds `done`/`total`, `training` adds `step`/`max_steps`, `uploading` adds `done`/`total` | while a stage runs (`distill` only) |
 | `exit` | `exit_code`, `code`, `stage` (the stage that was running, or `null`) | last line, once the arguments and config files have been merged; errors before that print only an `ERROR` line |
 
 All events carry `time` (UTC, ISO 8601). `code` is the error code (for example

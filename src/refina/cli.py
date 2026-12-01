@@ -251,6 +251,7 @@ def execute(ctx: RunContext) -> RunResult:
     preflight.check_writable(ctx.output_dir, "output")
     preflight.check_writable(ctx.work_dir, "work dir")
     preflight.check_space(ctx.output_dir)
+    engine.precheck(ctx)
 
     specs = engine.dataset_specs(ctx)
     events.stage("downloading")
@@ -263,7 +264,8 @@ def execute(ctx: RunContext) -> RunResult:
     if ctx.cancellation.requested:
         raise CancelledError("cancelled before the engine started")
 
-    events.stage("training")
+    if not engine.manages_stages:
+        events.stage("training")
     result = engine.run(ctx)
     for artifact in result.artifacts:
         logger.info("artifact: %s", artifact)

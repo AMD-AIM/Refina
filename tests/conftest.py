@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -32,6 +33,29 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Inside the image the default envs root holds real engine venvs, and the CLI
     # would exec into one of them, replacing the pytest process.
     monkeypatch.setenv("REFINA_ENVS_ROOT", str(tmp_path / "no-engine-envs"))
+
+
+class _EventCollector(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from refina import events
+
+        parsed = events.parse(record.getMessage())
+        if parsed is not None:
+            self.events.append(parsed)
+
+
+@pytest.fixture
+def emitted_events():
+    """``REFINA_EVENT`` payloads logged during the test, parsed, in order."""
+    collector = _EventCollector()
+    logger = logging.getLogger("refina.events")
+    logger.addHandler(collector)
+    yield collector.events
+    logger.removeHandler(collector)
 
 
 @pytest.fixture
