@@ -1,6 +1,59 @@
 # Refina
 
-One command for knowledge distillation, in two flavours:
+One command to distill a teacher model into a small student.
+
+## Quick start: distill an API teacher
+
+```bash
+uv pip install "refina[distill] @ git+https://github.com/AMD-AIM/Refina"
+export TEACHER_API_KEY=...          # Token Factory key (required)
+refina distill \
+  --teacher DeepSeek-V4.1-Flash \
+  --student Qwen/Qwen3-1.7B \
+  --data hf://<owner>/<name> \
+  --epochs 3 --project my-team/qwen-mini --name run1
+```
+
+The teacher answers every seed prompt through an OpenAI-compatible API, the
+answers are filtered into SFT data, and the student is fine-tuned with TRL
+`SFTTrainer` (LoRA by default) on one GPU. Torch comes from the image; the
+`distill` extra adds TRL, PEFT and friends.
+
+| Variable | Meaning |
+| --- | --- |
+| `TEACHER_API_KEY` | teacher API key (required) |
+| `TEACHER_BASE_URL` | default `https://developer.amd.com.cn/radeon/api/v1` (Token Factory); any OpenAI-compatible endpoint works |
+| `REFINA_REPORT_URL`, `REFINA_REPORT_TOKEN` | report status and upload the run directory ([contract](docs/upload-contract.md)); unset keeps everything local |
+| `REFINA_RUN_ID` | run id; falls back to `INSTANCE_ID`, `RUN_ID`, then a generated id |
+| `REFINA_RUNS_DIR` | runs root; default `/workspace/runs` when writable, else `./runs` |
+
+`--student Qwen/Qwen3-1.7B` means `hf://Qwen/Qwen3-1.7B`; `ms://` and local paths
+work too. Rerun with the same `--name` plus `--resume` after an interruption:
+teacher answers already on disk are not requested again and training continues
+from the last checkpoint. `refina distill --help` lists the short flags; every
+other flag of `refina --engine distill --help` is passed through.
+
+Everything lands in `<runs>/<project>/<name>/`:
+
+| File | Contents |
+| --- | --- |
+| `config.resolved.yaml` | merged parameters and config, secrets masked |
+| `teacher.jsonl` | raw teacher answers with token usage and cost |
+| `teacher_failed.jsonl` | prompts the teacher failed on in the last run |
+| `sft.jsonl` | filtered prompt/completion training rows |
+| `metrics.jsonl` | one row per logged training step (loss, lr, throughput, peak memory) |
+| `samples.jsonl` | teacher vs student answers on held-out prompts (`--samples N`) |
+| `adapter/` | LoRA weights |
+| `merged/` | merged full weights (`--merge`) |
+| `checkpoints/` | trainer checkpoints for `--resume` (not in the manifest) |
+| `results.json` | status, per-stage counts and timings, tokens, cost, final loss, artifacts |
+| `train.log` | full log, secrets masked |
+| `manifest.json` | relative path, size and sha256 of every file above |
+
+## Engines
+
+`refina distill` is shorthand for `refina --engine distill`. The other engines
+cover the rest of knowledge distillation:
 
 - **black box** — a teacher served over an OpenAI-compatible API generates SFT
   data, then the student trains on it (EasyDistill + ms-swift)
@@ -12,7 +65,7 @@ TRL and EasyDistill are pinned as versioned extras in `pyproject.toml`
 (`trl>=1.17,<1.18`, EasyDistill at its `v2.0.0` Git tag). Heavy engines run in
 isolated virtual environments, while the core CLI and test suite remain usable without Torch.
 
-## Quick start
+## Container workflow
 
 ```bash
 git clone https://github.com/AMD-AIM/Refina.git
@@ -134,14 +187,15 @@ Failures are separated so a shell script can tell a typo from a dead teacher.
 | Code | Meaning |
 | --- | --- |
 | 0 | success |
-| 2 | bad or missing arguments |
-| 3 | config file invalid |
+| 2 | bad or missing arguments, including a missing `TEACHER_API_KEY` for `distill` |
+| 3 | config file invalid; teacher key rejected (`TeacherAuthFailed`); teacher model unknown or not a text model (`TeacherModelNotFound`) |
 | 4 | dataset content invalid |
 | 5 | dataset could not be fetched, or a dataset `sha256` did not match |
-| 6 | teacher endpoint unreachable |
+| 6 | teacher endpoint unreachable, or rate limited / out of quota for longer than the probe budget (`TeacherRateLimited`) |
 | 7 | preflight failed (weights missing, disk full, …) |
 | 8 | engine failed |
 | 9 | out of memory |
+| 10 | training finished but the results could not be uploaded (`UploadFailed`); the run directory is intact |
 | 130 | cancelled by Ctrl-C / SIGTERM (code `Cancelled`) |
 
 The process also writes one `REFINA_EVENT <json>` line on stdout per stage

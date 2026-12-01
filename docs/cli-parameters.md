@@ -1,6 +1,6 @@
 # CLI 参数分层与兼容矩阵
 
-`refina` 目前提供 64 个一级参数（另有 `--models`、`--datasets`、`--engines`
+`refina` 目前提供 73 个一级参数（另有 `--models`、`--datasets`、`--engines`
 三个目录查询参数）。参数不是所有引擎通用：解析后会根据
 `--engine` 校验，不属于当前引擎的参数会直接报错，不会被静默忽略。
 
@@ -12,6 +12,7 @@
 4. Swift 专属参数。
 5. TRL 白盒蒸馏专属参数。
 6. 模型、数据与分布式运行参数。
+7. API 蒸馏（`distill`）参数，见文末单独一节。
 
 当前命令形式是 `refina --engine trl ...`。如果未来改为
 `refina trl ...` 子命令，参数归属保持不变，只改变帮助信息和解析形式：
@@ -118,6 +119,68 @@ TRL 同时接受教师生成参数表中的 `--temperature`。
 | `--accelerate-config` | path | 无 | — | — | ✓ | — | 自定义 Accelerate 配置，覆盖 strategy |
 | `--main-process-port` | int | `29500` | — | ✓ | ✓ | ✓ | 分布式 rendezvous 端口 |
 | `--device` | int | `0` | — | ✓ | ✓ | ✓ | 单进程使用的逻辑 GPU |
+
+## API 蒸馏（`distill`）参数
+
+`refina distill ...` 会先把短参数改写成 `refina --engine distill ...`：
+`--teacher` → `--teacher-model-id`，`--data` → `--input`，`--epochs` →
+`--num-train-epochs`，裸的 `org/name` 学生会补成 `hf://org/name`；
+`--output` 没给时是 `<runs>/<project>/<name>`（`<runs>` 取 `REFINA_RUNS_DIR`，
+否则可写的 `/workspace/runs`，再否则 `./runs`）。其余参数原样传下去。
+
+`distill` 接受全局运行参数、数据集参数（`--dataset-*`）、`--run-id`、
+`--work-dir`、`--model-cache-dir`、`--model-revision`、`--resume`、`--device`，
+以及下表的参数。表里「配置路径」是参数写入的 `--config` 位置，
+`--set` 用同样的路径。
+
+| 参数 | 类型 | 默认值 | 配置路径 | 说明 |
+| --- | --- | --- | --- | --- |
+| `--input` | dataset | 必填 | `dataset.input_path` 可代替 | 种子 prompt，本地路径或 `hf://<owner>/<name>` 等 URI |
+| `--student` | path | 必填 | — | 学生权重：本地路径、`hf://`、`ms://` |
+| `--teacher-base-url` | string | `https://developer.amd.com.cn/radeon/api/v1` | `teacher.base_url` | OpenAI 兼容的老师接口 |
+| `--teacher-model-id` | string | `DeepSeek-V4.1-Flash` | `teacher.model` | 老师模型名，必须是输出文本的模型 |
+| `--teacher-api-key` | string | 无（必填，建议用 `TEACHER_API_KEY`） | — | 不写进 `config.resolved.yaml` 和日志 |
+| `--system-prompt` | string | 无 | `teacher.system_prompt` | 作为第一条 system 消息插到每条 prompt 前 |
+| `--temperature` | float | 0.7 | `teacher.temperature` | 老师采样温度 |
+| `--max-tokens` | int | 4096 | `teacher.max_tokens` | 老师单条回答上限 |
+| `--max-workers` | int | 2 | `teacher.max_workers` | 并发请求数 |
+| `--keep-truncated` | bool | false | `filter.keep_truncated` | 保留 `finish_reason=length` 的回答 |
+| `--keep-reasoning` | bool | false | `filter.keep_reasoning` | 把 `reasoning_content` 以 `<think>…</think>` 拼在回答前 |
+| `--samples` | int | 0 | `samples.count` | 留出最后 N 条 prompt，训完写 `samples.jsonl` |
+| `--merge` | bool | false | `merge` | LoRA 合并后的完整权重写到 `merged/` |
+| `--lora-enabled` | bool | true | `lora.enabled` | `--no-lora-enabled` 走全参训练 |
+| `--lora-rank` | int | 16 | `lora.r` | |
+| `--lora-alpha` | int | 32 | `lora.lora_alpha` | |
+| `--lora-dropout` | float | 0.05 | `lora.lora_dropout` | |
+| `--target-modules` | csv | q/k/v/o/gate/up/down | `lora.target_modules` | |
+| `--num-train-epochs` | float | 1 | `sft.num_train_epochs` | |
+| `--max-steps` | int | 无 | `sft.max_steps` | 设了就覆盖 epoch 数 |
+| `--per-device-train-batch-size` | int | 4 | `sft.per_device_train_batch_size` | |
+| `--gradient-accumulation-steps` | int | 4 | `sft.gradient_accumulation_steps` | |
+| `--learning-rate` | float | 1e-4 | `sft.learning_rate` | |
+| `--max-length` | int | 2048 | `sft.max_length` | prompt + 回答的 token 上限 |
+| `--logging-steps` | int | 1 | `sft.logging_steps` | `metrics.jsonl` 的写入间隔 |
+| `--save-steps` | int | 200 | `sft.save_steps` | checkpoint 间隔 |
+| `--save-total-limit` | int | 2 | `sft.save_total_limit` | |
+| `--gradient-checkpointing` | bool | true | `sft.gradient_checkpointing` | |
+| `--bf16` | bool | true | `sft.bf16` | 看不到 GPU 时自动改用 float32 |
+| `--torch-dtype` | string | `bfloat16` | `model_init.torch_dtype` | |
+| `--trust-remote-code` | bool | true | `model_init.trust_remote_code` | |
+| `--project` | string | `refina` | — | 运行目录的项目层 |
+| `--name` | string | 运行 ID | — | 运行目录名；`--resume` 靠它找到上次的目录 |
+| `--upload` | string | 有 `--report-url` 时 `presigned`，否则 `none` | `upload.backend` | 结果上传后端 |
+| `--report-url` | string | 无 | — | 上报和签名服务，约定见 [`upload-contract.md`](upload-contract.md) |
+| `--report-token` | string | 无 | — | 上报 token，建议用 `REFINA_REPORT_TOKEN`；不写进日志 |
+
+只能用 `--set` 改的项：`teacher.timeout`（300 s）、`teacher.max_attempts`（5）、
+`teacher.rate_limit_budget`（单条请求在 429 上最多等 900 s）、
+`teacher.probe_budget`（启动探测最多等 120 s）、`teacher.max_failed_ratio`（0.1）、
+`filter.min_chars`（2）、`samples.max_new_tokens`（512）、
+`upload.metrics_every`（10）、`upload.checkpoint_every`（0，不传 checkpoint）、
+`upload.cancel_budget`（4 s）。
+
+运行目录已经存在且不为空时，不加 `--resume` 会以退出码 2 结束；老师 key、
+模型名和限流都在下载任何东西之前检查。
 
 ## 配置优先级
 

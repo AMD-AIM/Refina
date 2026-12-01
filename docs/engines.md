@@ -142,6 +142,72 @@ stages exits 130 without starting training.
 
 ---
 
+## `distill` — teacher API + TRL SFT
+
+Seed prompts → OpenAI-compatible teacher API → `teacher.jsonl` → `sft.jsonl` →
+LoRA (or full) SFT of the student with TRL `SFTTrainer` on one GPU. Usually run
+through the shorthand:
+
+```bash
+refina distill --teacher DeepSeek-V4.1-Flash --student Qwen/Qwen3-0.6B \
+  --data seed.jsonl --epochs 1 --project my-team/qwen-mini --name run1
+```
+
+`--output` is the run directory (`<runs>/<project>/<name>` with the shorthand);
+the README lists every file in it. Install with the `distill` extra; the engine
+runs in the `trl` environment when one exists, otherwise in the current one.
+
+**Before any download** (`Engine.precheck`): `TEACHER_API_KEY` must be set
+(exit 2), an existing run directory needs `--resume` (exit 2), the upload
+settings must be complete (exit 2), and the teacher is probed: `GET /models`
+must list the model as a text model, then a one-token chat must succeed. A
+rejected key exits 3 (`TeacherAuthFailed`), an unknown or non-text model exits 3
+(`TeacherModelNotFound`), and a 429 or 402 that does not clear within
+`teacher.probe_budget` seconds exits 6 (`TeacherRateLimited`). Preflight then
+estimates whether the student fits the GPU for LoRA or full tuning.
+
+**Generation** sends `teacher.max_workers` requests at a time and appends each
+answer to `teacher.jsonl` as it arrives, keyed by a hash of the model and the
+full message list. A 429 waits for `Retry-After` (or backs off) without using up
+attempts, up to `teacher.rate_limit_budget` seconds per request; 5xx and network
+errors back off exponentially for `teacher.max_attempts` attempts; 401/403 stops
+the run. Prompts that still fail go to `teacher_failed.jsonl`, and more than
+`teacher.max_failed_ratio` of them fails the run (exit 8) with the answers kept.
+
+**Filtering** drops empty, truncated (`finish_reason=length`, unless
+`--keep-truncated`) and too-short answers, and answers left from another teacher
+model or system prompt. `reasoning_content` is dropped unless
+`--keep-reasoning`. Rows are TRL conversational prompt/completion, so the loss
+covers the answer only.
+
+**Training** defaults to LoRA r=16 on all projections, batch 4 × accumulation 4,
+lr 1e-4 cosine, bf16, gradient checkpointing, `max_length` 2048. Every logged
+step is a row in `metrics.jsonl`; Ctrl-C stops at the next step boundary and
+still saves `adapter/`.
+
+**`--resume`** with the same run directory requests only the missing teacher
+answers and continues training from the newest `checkpoints/checkpoint-N`.
+
+**Upload**: `--upload presigned` (the default when `REFINA_REPORT_URL` is set)
+reports status and uploads the run directory as described in
+[`upload-contract.md`](upload-contract.md); upload failure after a successful
+run exits 10 (`UploadFailed`).
+
+```yaml
+teacher: {base_url: ..., model: DeepSeek-V4.1-Flash, temperature: 0.7, max_tokens: 4096,
+          max_workers: 2, rate_limit_budget: 900, probe_budget: 120, max_failed_ratio: 0.1}
+filter: {keep_truncated: false, keep_reasoning: false, min_chars: 2}
+sft: {num_train_epochs: 1, per_device_train_batch_size: 4, learning_rate: 1.0e-4, ...}
+lora: {enabled: true, r: 16, lora_alpha: 32, ...}
+samples: {count: 0, max_new_tokens: 512}
+merge: false
+upload: {backend: null, metrics_every: 10, checkpoint_every: 0, cancel_budget: 4.0}
+```
+
+`refina --engine distill --show-default-config` prints the full defaults.
+
+---
+
 ## `trl` — white box
 
 Teacher and student weights are loaded directly; the student learns from the
