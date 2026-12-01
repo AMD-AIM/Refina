@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from refina.errors import CancelledError, EngineError, TeacherAuthError
+from refina.errors import CancelledError, EngineError, TeacherAuthError, TeacherRateLimitedError
 from refina.signals import Cancellation
 from refina.teacher.client import RetryPolicy, TeacherClient
 from refina.teacher.generate import (
@@ -186,3 +188,35 @@ def test_progress_is_reported_every_ten_and_at_the_end(fake_teacher, tmp_path):
         on_progress=lambda d, t: seen.append((d, t)),
     )
     assert seen == [(10, 23), (20, 23), (23, 23)]
+
+
+def test_quota_exhausted_mid_run_stops_immediately(fake_teacher, tmp_path):
+    fake_teacher.script("/chat/completions", [echo_answer, {"status": 402, "json": {}}])
+    with pytest.raises(TeacherRateLimitedError, match="quota"):
+        generate(prompts(20), client_for(fake_teacher), tmp_path, params={}, workers=1)
+    assert len(fake_teacher.chats()) == 2
+
+
+def test_persistent_rate_limit_stops_once_over_the_failure_limit(fake_teacher, tmp_path):
+    fake_teacher.script("/chat/completions", [{"status": 429, "json": {}}])
+    client = TeacherClient(
+        fake_teacher.base_url,
+        "test-key",
+        MODEL,
+        policy=RetryPolicy(max_attempts=1, rate_limit_budget=0),
+    )
+    with pytest.raises(TeacherRateLimitedError, match="3/20"):
+        generate(prompts(20), client, tmp_path, params={}, workers=1, max_failed_ratio=0.1)
+    assert len(fake_teacher.chats()) == 3
+    assert len(rows(tmp_path / FAILED_FILE)) == 3
+
+
+def test_cancellation_wakes_a_rate_limit_wait(fake_teacher, tmp_path):
+    fake_teacher.script("/chat/completions", [{"status": 429, "headers": {"retry-after": "60"}}])
+    cancellation = Cancellation()
+    client = TeacherClient(fake_teacher.base_url, "test-key", MODEL, cancellation=cancellation)
+    threading.Timer(0.3, cancellation.request).start()
+    started = time.monotonic()
+    with pytest.raises(CancelledError):
+        generate(prompts(4), client, tmp_path, params={}, workers=2, cancellation=cancellation)
+    assert time.monotonic() - started < 5

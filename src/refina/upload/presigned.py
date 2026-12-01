@@ -21,7 +21,7 @@ from urllib.parse import quote
 import requests
 
 from .. import events, redact
-from ..errors import UploadError
+from ..errors import CancelledError, UploadError
 from ..rundir import MANIFEST, file_entries, sha256_file, write_results
 from ..signals import Cancellation
 from ..teacher.client import retry_after_seconds
@@ -241,8 +241,14 @@ class PresignedUploader:
             logger.warning("status %r not reported: %s", state, exc.message)
 
     def upload(
-        self, run_dir: Path, paths: Iterable[str] | None = None, *, budget: float | None = None
+        self,
+        run_dir: Path,
+        paths: Iterable[str] | None = None,
+        *,
+        budget: float | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> None:
+        """Sign and PUT ``paths``; a true ``stop()`` before a file raises CancelledError."""
         deadline = self._deadline(budget)
         entries, snapshots = self._entries(run_dir, paths)
         if not entries:
@@ -250,6 +256,8 @@ class PresignedUploader:
         signed = self.sign(entries, deadline=deadline)
         for entry in entries:
             path = entry["path"]
+            if stop is not None and stop():
+                raise CancelledError(f"cancelled while uploading (before {path})")
             self._put(run_dir, entry, signed.get(path), deadline, snapshots.get(path))
         logger.info("uploaded %d files", len(entries))
 

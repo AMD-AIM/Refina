@@ -38,6 +38,7 @@ class FakeUploadServer:
         self.fail_status: int | None = None
         self.fail_status_states: set[str] | None = None
         self.delay = 0.0
+        self.on_put: Callable[[str], None] | None = None
         self._counter = 0
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
@@ -164,6 +165,9 @@ class FakeUploadServer:
         headers = dict(handler.headers.items())
         with self._lock:
             self.puts.append({"path": path, "n": int(match["n"]), "headers": headers})
+        if self.on_put is not None:
+            self.on_put(path)
+        with self._lock:
             status = 200
             if path in self.fail_put_always:
                 status = 412

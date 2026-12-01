@@ -22,16 +22,25 @@ from typing import Any, Final
 import requests
 
 from ..errors import (
+    CancelledError,
     TeacherAuthError,
     TeacherModelError,
     TeacherRateLimitedError,
     TeacherUnavailableError,
 )
+from ..signals import Cancellation
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL: Final = "https://developer.amd.com.cn/radeon/api/v1"
 DEFAULT_MODEL: Final = "DeepSeek-V4.1-Flash"
+# Request errors that come from our own settings; retrying them cannot help.
+_NOT_RETRIED: Final = (
+    requests.exceptions.InvalidURL,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidHeader,
+)
 
 
 @dataclass(frozen=True)
@@ -118,12 +127,14 @@ class TeacherClient:
         *,
         policy: RetryPolicy = RetryPolicy(),  # noqa: B008 - frozen dataclass
         sleep: Callable[[float], None] = time.sleep,
+        cancellation: Cancellation | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.policy = policy
         self._api_key = api_key
         self._sleep = sleep
+        self._cancellation = cancellation
         self._local = threading.local()
 
     def __repr__(self) -> str:
@@ -134,6 +145,12 @@ class TeacherClient:
         if session is None:
             session = self._local.session = requests.Session()
         return session
+
+    def _pause(self, delay: float) -> None:
+        if self._cancellation is None:
+            self._sleep(delay)
+        elif self._cancellation.wait(delay):
+            raise CancelledError("cancelled while waiting for the teacher")
 
     def _request(
         self,
@@ -155,7 +172,11 @@ class TeacherClient:
                 response = self._session().request(
                     method, url, json=body, headers=headers, timeout=policy.timeout
                 )
-            except (requests.Timeout, requests.ConnectionError) as exc:
+            except _NOT_RETRIED as exc:
+                raise TeacherRequestError(
+                    f"{method} {path}: {type(exc).__name__}", None, attempts
+                ) from None
+            except requests.RequestException as exc:
                 failures += 1
                 reason = type(exc).__name__
                 if failures >= policy.max_attempts:
@@ -166,7 +187,7 @@ class TeacherClient:
                     ) from None
                 delay = policy.backoff(failures)
                 logger.warning("%s %s: %s; retrying in %.0fs", method, path, reason, delay)
-                self._sleep(delay)
+                self._pause(delay)
                 continue
             status = response.status_code
             if status < 400:
@@ -189,7 +210,7 @@ class TeacherClient:
                         attempts,
                     )
                 logger.info("%s %s: HTTP 429; waiting %.1fs", method, path, delay)
-                self._sleep(delay)
+                self._pause(delay)
                 waited += delay
                 continue
             if status >= 500:
@@ -203,7 +224,7 @@ class TeacherClient:
                     )
                 delay = policy.backoff(failures)
                 logger.warning("%s %s: HTTP %s; retrying in %.0fs", method, path, status, delay)
-                self._sleep(delay)
+                self._pause(delay)
                 continue
             raise TeacherRequestError(
                 f"{method} {path} -> HTTP {status}: {error_detail(response)}", status, attempts
@@ -239,8 +260,8 @@ class TeacherClient:
             attempts=attempts,
         )
 
-    def list_models(self) -> list[dict[str, Any]]:
-        response, _ = self._request("GET", "/models")
+    def list_models(self, *, rate_limit_budget: float | None = None) -> list[dict[str, Any]]:
+        response, _ = self._request("GET", "/models", rate_limit_budget=rate_limit_budget)
         try:
             data = response.json().get("data", [])
         except (ValueError, AttributeError):
@@ -250,8 +271,12 @@ class TeacherClient:
     def probe(self, *, budget: float = 120.0) -> None:
         """Fail fast on a bad key, an unknown or non-text model, or a saturated teacher."""
         try:
-            models = self.list_models()
+            models = self.list_models(rate_limit_budget=budget)
         except TeacherRequestError as exc:
+            if exc.status == 429:
+                raise TeacherRateLimitedError(
+                    f"teacher {self.base_url} stayed rate limited for {budget:.0f}s: {exc}"
+                ) from None
             raise TeacherUnavailableError(f"teacher {self.base_url} is not usable: {exc}") from None
         if models:
             entry = next((m for m in models if m.get("id") == self.model), None)

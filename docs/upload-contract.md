@@ -10,7 +10,9 @@ What a `refina distill` container sends to the run service when
 - A `PUT` to a signed URL carries only the headers the service returned for that
   file, never `Authorization`.
 - `429` waits for `Retry-After` (seconds or an HTTP date). `5xx` and network
-  errors back off `min(1 * 2**(n-1), 30)` seconds, at most 5 attempts.
+  errors back off `min(1 * 2**(n-1), 30)` seconds. `429`, `5xx` and network
+  errors together get at most 5 attempts per request.
+- `running` statuses are best effort: each gets 10 seconds, then the run goes on.
 - Logs and error messages show relative paths and status codes only. Signed URLs
   and the token are never logged.
 - Status and uploads may be sent more than once; the last one wins.
@@ -23,7 +25,7 @@ What a `refina distill` container sends to the run service when
 {
   "state": "running",
   "stage": "training",
-  "progress": {"step": 20, "max_steps": 13},
+  "progress": {"step": 20, "max_steps": 130},
   "metrics": {"step": 20, "epoch": 1.0, "loss": 1.21, "learning_rate": 9.5e-05,
               "grad_norm": 0.8, "samples_per_second": 14.2, "peak_memory_gb": 9.7,
               "time": 81.4}
@@ -82,7 +84,7 @@ Response: any `2xx`.
 | a checkpoint is saved and `upload.checkpoint_every > 0` divides its step | `uploads` + `PUT` for `checkpoints/checkpoint-N/` |
 | success | `uploads` + `PUT` for every file in `manifest.json` and `manifest.json` itself, then `status` `completed`, then `uploads/complete` |
 | failure | `uploads` + `PUT` for `results.json`, `train.log`, `config.resolved.yaml`, `manifest.json`, then `status` `failed` (best effort) |
-| SIGTERM / Ctrl-C | within `upload.cancel_budget` seconds (default 4): `results.json` with `status: cancelled`, `uploads` + `PUT` for `results.json` and `train.log`, then `status` `cancelled` |
+| SIGTERM / Ctrl-C | within `upload.cancel_budget` seconds (default 4): `results.json` with `status: cancelled`, `uploads` + `PUT` for `results.json` and `train.log`, then `status` `cancelled`. This also holds while the final upload is running: no further files are started after the signal |
 
 `checkpoints/` is not listed in `manifest.json` and is only uploaded through
 `upload.checkpoint_every`.

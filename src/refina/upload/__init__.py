@@ -6,7 +6,7 @@ report status to ``--report-url`` and PUT each file to a URL the service signs.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -28,7 +28,12 @@ class Uploader(Protocol):
     ) -> None: ...
 
     def upload(
-        self, run_dir: Path, paths: Iterable[str] | None = None, *, budget: float | None = None
+        self,
+        run_dir: Path,
+        paths: Iterable[str] | None = None,
+        *,
+        budget: float | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> None: ...
 
     def complete(self, paths: list[str], *, budget: float | None = None) -> None: ...
@@ -46,7 +51,12 @@ class NoneUploader:
         return None
 
     def upload(
-        self, run_dir: Path, paths: Iterable[str] | None = None, *, budget: float | None = None
+        self,
+        run_dir: Path,
+        paths: Iterable[str] | None = None,
+        *,
+        budget: float | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> None:
         return None
 

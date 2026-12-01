@@ -274,7 +274,7 @@ def train_sft(
             adapter_dir = run_dir / ADAPTER_DIR
             trainer.save_model(str(adapter_dir))
             final_model = trainer.model
-            if merge:
+            if merge and not cancellation.requested:
                 merged_dir = run_dir / MERGED_DIR
                 final_model = trainer.model.merge_and_unload()
                 final_model.save_pretrained(str(merged_dir))

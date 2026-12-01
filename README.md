@@ -47,7 +47,7 @@ Everything lands in `<runs>/<project>/<name>/`:
 | `merged/` | merged full weights (`--merge`) |
 | `checkpoints/` | trainer checkpoints for `--resume` (not in the manifest) |
 | `results.json` | status, per-stage counts and timings, tokens, cost, final loss, artifacts |
-| `train.log` | full log, secrets masked |
+| `train.log` | refina's log for the run, secrets masked |
 | `manifest.json` | relative path, size and sha256 of every file above |
 
 ## Engines

@@ -239,6 +239,8 @@ def test_sigterm_reports_cancelled_within_budget(fake_teacher, setup, report_env
     cancellation = Cancellation()
     monkeypatch.setattr("refina.cli.install_handlers", lambda *a, **k: cancellation)
 
+    requested: dict[str, float] = {}
+
     def deliver():
         while (
             "training" not in [s["json"].get("stage") for s in report_env.statuses]
@@ -246,6 +248,7 @@ def test_sigterm_reports_cancelled_within_budget(fake_teacher, setup, report_env
         ):
             time.sleep(0.05)
         time.sleep(0.2)
+        requested["at"] = time.monotonic()
         cancellation.request(15)
 
     threading.Thread(target=deliver, daemon=True).start()
@@ -260,13 +263,29 @@ def test_sigterm_reports_cancelled_within_budget(fake_teacher, setup, report_env
     watcher.start()
     assert distill(fake_teacher, setup) == ExitCode.CANCELLED
     watcher.join(5)
-    assert "at" in seen
-    assert cancellation.requested_at is not None
+    assert seen["at"] - requested["at"] < 4.0
     stored = report_env.stored()
     assert set(CANCEL_FILES) <= set(stored)
     assert not any(p.startswith("adapter/") for p in stored)
     cancelled = [s for s in report_env.statuses if s["json"]["state"] == "cancelled"]
     assert cancelled[0]["json"]["results"]["status"] == "cancelled"
+    assert read_json(setup["run_dir"] / "results.json")["status"] == "cancelled"
+
+
+def test_sigterm_during_weight_upload(fake_teacher, setup, report_env, monkeypatch):  # noqa: F811
+    use_sft(monkeypatch, ScriptedSft())
+    cancellation = Cancellation()
+    monkeypatch.setattr("refina.cli.install_handlers", lambda *a, **k: cancellation)
+    report_env.on_put = lambda path: cancellation.request(15)
+    assert distill(fake_teacher, setup) == ExitCode.CANCELLED
+    first_sign = next(call for call in report_env.signs if len(call["files"]) > len(CANCEL_FILES))
+    weights = [e["path"] for e in first_sign["files"] if e["path"].startswith("adapter/")]
+    assert weights
+    put_paths = [p["path"] for p in report_env.puts]
+    assert len(set(weights) & set(put_paths)) <= 1
+    assert "completed" not in report_env.states()
+    assert report_env.states()[-1] == "cancelled"
+    assert report_env.completes == []
     assert read_json(setup["run_dir"] / "results.json")["status"] == "cancelled"
 
 

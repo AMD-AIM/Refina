@@ -28,6 +28,7 @@ from ..rundir import (
     write_resolved_config,
     write_results,
 )
+from ..signals import Cancellation
 from ..teacher.client import DEFAULT_BASE_URL, DEFAULT_MODEL, RetryPolicy, TeacherClient
 from ..teacher.filtering import SFT_FILE, build_sft
 from ..teacher.generate import TEACHER_FILE, generate, load_done, request_key
@@ -41,6 +42,8 @@ from .trl_sft import LORA_DEFAULTS, SFT_DEFAULT_ARGS, train_sft
 logger = logging.getLogger(__name__)
 
 SAMPLES_FILE = "samples.jsonl"
+# Seconds a best-effort "running" status may hold up generation or training.
+STATUS_BUDGET = 10.0
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "teacher": {
@@ -94,6 +97,7 @@ class DistillEngine(Engine):
             str(ctx.param("teacher_api_key") or ""),
             str(teacher.get("model") or DEFAULT_MODEL),
             policy=policy,
+            cancellation=ctx.cancellation,
         )
 
     def precheck(self, ctx: RunContext) -> None:
@@ -158,7 +162,7 @@ class DistillEngine(Engine):
             handler.close()
 
         try:
-            uploader.status("running", {"stage": "generating"})
+            uploader.status("running", {"stage": "generating"}, budget=STATUS_BUDGET)
             self._pipeline(ctx, run_dir, results, uploader, upload)
         except (Exception, KeyboardInterrupt) as exc:
             error = CancelledError() if isinstance(exc, KeyboardInterrupt) else classify(exc)
@@ -176,11 +180,17 @@ class DistillEngine(Engine):
                 raise
             raise error from exc
         else:
-            reporter.stop()
             detach_log()
             self._finish(run_dir, results)
-            self._publish(uploader, run_dir, results)
+            try:
+                self._publish(uploader, run_dir, results, ctx.cancellation)
+            except (CancelledError, KeyboardInterrupt) as exc:
+                results.update(_cancelled_fields())
+                self._finish(run_dir, results)
+                reporter.join(cancel_budget)
+                raise CancelledError("cancelled while uploading") from exc
         finally:
+            reporter.stop()
             detach_log()
         return RunResult(artifacts=[run_dir], message=f"run directory {run_dir}")
 
@@ -243,12 +253,19 @@ class DistillEngine(Engine):
             if metrics_every and step and step % metrics_every == 0:
                 progress = {"step": step, "max_steps": max_steps}
                 uploader.status(
-                    "running", {"stage": "training", "progress": progress, "metrics": row}
+                    "running",
+                    {"stage": "training", "progress": progress, "metrics": row},
+                    budget=STATUS_BUDGET,
                 )
 
         def on_checkpoint(checkpoint: Path) -> None:
             step = checkpoint.name.rpartition("-")[2]
-            if checkpoint_every <= 0 or not step.isdigit() or int(step) % checkpoint_every:
+            if (
+                ctx.cancellation.requested
+                or checkpoint_every <= 0
+                or not step.isdigit()
+                or int(step) % checkpoint_every
+            ):
                 return
             try:
                 uploader.upload(run_dir, [checkpoint.relative_to(run_dir).as_posix()])
@@ -310,7 +327,13 @@ class DistillEngine(Engine):
         write_results(run_dir, results)
         return write_manifest(run_dir)
 
-    def _publish(self, uploader: Uploader, run_dir: Path, results: dict[str, Any]) -> None:
+    def _publish(
+        self,
+        uploader: Uploader,
+        run_dir: Path,
+        results: dict[str, Any],
+        cancellation: Cancellation,
+    ) -> None:
         if isinstance(uploader, NoneUploader):
             return
         events.stage("uploading")
@@ -318,7 +341,9 @@ class DistillEngine(Engine):
         paths = [entry["path"] for entry in manifest["files"]] + [MANIFEST]
         events.progress("uploading", done=0, total=len(paths))
         try:
-            uploader.upload(run_dir, paths)
+            uploader.upload(run_dir, paths, stop=lambda: cancellation.requested)
+            if cancellation.requested:
+                raise CancelledError("cancelled while uploading")
             events.progress("uploading", done=len(paths), total=len(paths))
             uploader.status("completed", {"results": results}, required=True)
             uploader.complete(paths)

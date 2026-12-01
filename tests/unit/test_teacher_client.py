@@ -261,3 +261,37 @@ def test_connection_errors_are_retried_then_reported(fake_teacher):
     assert info.value.attempts == 2
     assert sleeps == [1.0]
     assert time.monotonic() - started < 10
+
+
+def test_broken_response_streams_are_retried(fake_teacher, monkeypatch):
+    client, sleeps = make_client(fake_teacher)
+    real = requests.Session.request
+    calls: list[str] = []
+
+    def flaky(self, method, url, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            raise requests.exceptions.ChunkedEncodingError("connection broken")
+        return real(self, method, url, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", flaky)
+    assert client.chat(MESSAGES).content
+    assert len(calls) == 2
+    assert sleeps == [1.0]
+
+
+def test_invalid_url_is_not_retried():
+    sleeps: list[float] = []
+    client = TeacherClient("not-a-url", "k", "m", sleep=sleeps.append)
+    with pytest.raises(TeacherRequestError) as info:
+        client.chat(MESSAGES)
+    assert info.value.attempts == 1
+    assert sleeps == []
+
+
+def test_probe_rate_limited_model_listing_exits_6(fake_teacher):
+    fake_teacher.script("/models", [TF_429])
+    client, sleeps = make_client(fake_teacher)
+    with pytest.raises(TeacherRateLimitedError):
+        client.probe(budget=12)
+    assert sleeps == [5.0, 5.0]

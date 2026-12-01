@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from ..errors import CancelledError, EngineError
+from ..errors import CancelledError, EngineError, TeacherRateLimitedError
 from ..signals import Cancellation
 from .client import TeacherClient, TeacherRequestError
 
@@ -128,6 +128,8 @@ def generate(
         try:
             result = client.chat(messages, **params)
         except TeacherRequestError as exc:
+            if exc.status == 402:
+                raise TeacherRateLimitedError(f"teacher quota exhausted: {exc.message}") from None
             with lock:
                 failures.append(
                     {
@@ -163,11 +165,10 @@ def generate(
 
     requests = 0
     cancelled = False
+    drained = False
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
     try:
-        with (
-            teacher_path.open("a", encoding="utf-8") as handle,
-            ThreadPoolExecutor(max_workers=max(1, workers)) as pool,
-        ):
+        with teacher_path.open("a", encoding="utf-8") as handle:
             pending: set[Future[None]] = set()
             queue = iter(todo)
             while True:
@@ -184,11 +185,23 @@ def generate(
                     break
                 finished, pending = wait(pending, return_when=FIRST_COMPLETED)
                 for future in finished:
-                    future.result()
+                    try:
+                        future.result()
+                    except CancelledError:
+                        cancelled = True
+                        continue
                     completed += 1
                     if completed % progress_every == 0:
                         report()
+                rate_limited = sum(1 for failure in failures if failure["status"] == 429)
+                if rate_limited / total > max_failed_ratio:
+                    raise TeacherRateLimitedError(
+                        f"teacher stayed rate limited on {rate_limited}/{total} prompts "
+                        f"(limit {max_failed_ratio:.0%}); see {FAILED_FILE}"
+                    )
+        drained = True
     finally:
+        pool.shutdown(wait=drained, cancel_futures=True)
         with (run_dir / FAILED_FILE).open("w", encoding="utf-8") as failed_handle:
             for failure in sorted(failures, key=lambda row: row["index"]):
                 failed_handle.write(json.dumps(failure, ensure_ascii=False) + "\n")
