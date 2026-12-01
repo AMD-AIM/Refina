@@ -18,6 +18,8 @@ RESOLVED_CONFIG: Final = "config.resolved.yaml"
 RESULTS: Final = "results.json"
 MANIFEST: Final = "manifest.json"
 TRAIN_LOG: Final = "train.log"
+# Intermediate trainer state: resumable locally, uploaded only on request.
+UNLISTED_DIRS: Final = ("checkpoints",)
 
 SECRET_KEY = re.compile(r"(api_key|token|secret|password)", re.IGNORECASE)
 
@@ -48,7 +50,7 @@ def write_resolved_config(run_dir: Path, params: dict[str, Any], config: dict[st
     return dump_yaml(run_dir / RESOLVED_CONFIG, payload)
 
 
-def _sha256(path: Path) -> str:
+def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
@@ -69,12 +71,16 @@ def file_entries(run_dir: Path, *, only: Iterable[str] | None = None) -> list[di
         relative = path.relative_to(run_dir).as_posix()
         if relative == MANIFEST:
             continue
-        entries.append({"path": relative, "size": path.stat().st_size, "sha256": _sha256(path)})
+        entries.append({"path": relative, "size": path.stat().st_size, "sha256": sha256_file(path)})
     return sorted(entries, key=lambda entry: entry["path"])
 
 
 def write_manifest(run_dir: Path) -> list[dict[str, Any]]:
-    entries = file_entries(run_dir)
+    entries = [
+        entry
+        for entry in file_entries(run_dir)
+        if entry["path"].split("/", 1)[0] not in UNLISTED_DIRS
+    ]
     atomic_write_json(run_dir / MANIFEST, {"files": entries})
     return entries
 

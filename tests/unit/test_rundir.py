@@ -68,6 +68,13 @@ def test_manifest_sha256_matches_files_and_skips_itself(tmp_path):
     assert [e["path"] for e in on_disk["files"]] == ["a.txt", "adapter/w.bin"]
 
 
+def test_manifest_leaves_out_checkpoints(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"alpha")
+    (tmp_path / "checkpoints" / "checkpoint-1").mkdir(parents=True)
+    (tmp_path / "checkpoints" / "checkpoint-1" / "w.bin").write_bytes(b"w")
+    assert [e["path"] for e in rundir.write_manifest(tmp_path)] == ["a.txt"]
+
+
 def test_file_entries_only_expands_directories(tmp_path):
     (tmp_path / "a.txt").write_bytes(b"alpha")
     (tmp_path / "adapter").mkdir()

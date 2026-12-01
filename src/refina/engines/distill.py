@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from typing import Any
 from .. import events, preflight
 from ..context import RunContext
 from ..dataset import DatasetSpec
-from ..errors import CancelledError, ConfigError, UsageError, classify
+from ..errors import CancelledError, ConfigError, UploadError, UsageError, classify
 from ..rundir import (
     MANIFEST,
     RESULTS,
@@ -30,6 +31,8 @@ from ..rundir import (
 from ..teacher.client import DEFAULT_BASE_URL, DEFAULT_MODEL, RetryPolicy, TeacherClient
 from ..teacher.filtering import SFT_FILE, build_sft
 from ..teacher.generate import TEACHER_FILE, generate, load_done, request_key
+from ..upload import FAILURE_FILES, NoneUploader, Uploader, make_uploader
+from ..upload.presigned import start_cancel_reporter
 from .base import Engine, RunResult, make_spec, specs_from_params
 from .spec import EngineSpec
 from .trl import prompt_rows
@@ -101,8 +104,17 @@ class DistillEngine(Engine):
             raise UsageError(
                 f"run directory {ctx.output} already exists; pass --resume or another --name"
             )
+        self.uploader(ctx)
         budget = float(ctx.section("teacher").get("probe_budget", 120))
         self.teacher_client(ctx).probe(budget=budget)
+
+    def uploader(self, ctx: RunContext) -> Uploader:
+        return make_uploader(
+            ctx.section("upload").get("backend"),
+            ctx.param("report_url"),
+            ctx.param("report_token"),
+            ctx.run_id,
+        )
 
     def preflight(self, ctx: RunContext) -> None:
         lora = bool(ctx.section("lora").get("enabled", True))
@@ -130,24 +142,57 @@ class DistillEngine(Engine):
             "stages": {},
             "artifacts": [],
         }
+        uploader = self.uploader(ctx)
+        upload = ctx.section("upload")
+        cancel_budget = float(upload.get("cancel_budget", 4.0))
+        reporter = start_cancel_reporter(
+            ctx.cancellation,
+            uploader,
+            run_dir,
+            lambda: {**results, **_cancelled_fields()},
+            budget=cancel_budget,
+        )
+
+        def detach_log() -> None:
+            logging.getLogger("refina").removeHandler(handler)
+            handler.close()
+
         try:
-            self._pipeline(ctx, run_dir, results)
+            uploader.status("running", {"stage": "generating"})
+            self._pipeline(ctx, run_dir, results, uploader, upload)
         except (Exception, KeyboardInterrupt) as exc:
             error = CancelledError() if isinstance(exc, KeyboardInterrupt) else classify(exc)
-            results["status"] = "cancelled" if isinstance(error, CancelledError) else "failed"
+            cancelled = isinstance(error, CancelledError)
+            results["status"] = "cancelled" if cancelled else "failed"
             results["exit_code"] = int(error.exit_code)
             results["error"] = {"code": error.code, "message": error.message}
             logger.info("run %s: [%s] %s", results["status"], error.code, error.message)
+            reporter.stop()
+            reporter.join(cancel_budget)
+            detach_log()
             self._finish(run_dir, results)
+            _report_failure(uploader, run_dir, results, cancel_budget if cancelled else 120.0)
             if error is exc or isinstance(exc, KeyboardInterrupt):
                 raise
             raise error from exc
+        else:
+            reporter.stop()
+            detach_log()
+            self._finish(run_dir, results)
+            self._publish(uploader, run_dir, results)
         finally:
-            logging.getLogger("refina").removeHandler(handler)
-            handler.close()
+            reporter.stop()
+            detach_log()
         return RunResult(artifacts=[run_dir], message=f"run directory {run_dir}")
 
-    def _pipeline(self, ctx: RunContext, run_dir: Path, results: dict[str, Any]) -> None:
+    def _pipeline(
+        self,
+        ctx: RunContext,
+        run_dir: Path,
+        results: dict[str, Any],
+        uploader: Uploader,
+        upload: dict[str, Any],
+    ) -> None:
         write_resolved_config(run_dir, ctx.params.as_dict(), ctx.config)
         teacher = ctx.section("teacher")
         filters = ctx.section("filter")
@@ -190,6 +235,27 @@ class DistillEngine(Engine):
 
         events.stage("training")
         max_steps = _planned_steps(sft, filtered.kept)
+        metrics_every = int(upload.get("metrics_every") or 0)
+        checkpoint_every = int(upload.get("checkpoint_every") or 0)
+
+        def on_metrics(row: dict[str, Any]) -> None:
+            step = row.get("step")
+            events.progress("training", step=step, max_steps=max_steps)
+            if metrics_every and step and step % metrics_every == 0:
+                progress = {"step": step, "max_steps": max_steps}
+                uploader.status(
+                    "running", {"stage": "training", "progress": progress, "metrics": row}
+                )
+
+        def on_checkpoint(checkpoint: Path) -> None:
+            step = checkpoint.name.rpartition("-")[2]
+            if checkpoint_every <= 0 or not step.isdigit() or int(step) % checkpoint_every:
+                return
+            try:
+                uploader.upload(run_dir, [checkpoint.relative_to(run_dir).as_posix()])
+            except UploadError as exc:
+                logger.warning("checkpoint %s not uploaded: %s", checkpoint.name, exc.message)
+
         trained = train_sft(
             student=Path(ctx.require("student")),
             sft_path=run_dir / SFT_FILE,
@@ -200,9 +266,8 @@ class DistillEngine(Engine):
             merge=bool(ctx.config.get("merge")),
             resume=ctx.resume,
             cancellation=ctx.cancellation,
-            on_metrics=lambda row: events.progress(
-                "training", step=row.get("step"), max_steps=max_steps
-            ),
+            on_metrics=on_metrics,
+            on_checkpoint=on_checkpoint,
             sample_prompts=held_out or None,
             sample_max_new_tokens=int(samples.get("max_new_tokens", 512)),
         )
@@ -230,7 +295,6 @@ class DistillEngine(Engine):
 
         results["status"] = "completed"
         results["exit_code"] = 0
-        self._finish(run_dir, results)
 
     @staticmethod
     def _prompts(ctx: RunContext, system_prompt: str | None) -> list[list[dict[str, Any]]]:
@@ -241,11 +305,54 @@ class DistillEngine(Engine):
         return prompts
 
     @staticmethod
-    def _finish(run_dir: Path, results: dict[str, Any]) -> None:
+    def _finish(run_dir: Path, results: dict[str, Any]) -> list[dict[str, Any]]:
         present = {p.name for p in run_dir.iterdir()} | {RESULTS, MANIFEST}
         results["artifacts"] = sorted(present)
         write_results(run_dir, results)
-        write_manifest(run_dir)
+        return write_manifest(run_dir)
+
+    def _publish(self, uploader: Uploader, run_dir: Path, results: dict[str, Any]) -> None:
+        if isinstance(uploader, NoneUploader):
+            return
+        events.stage("uploading")
+        manifest = json.loads((run_dir / MANIFEST).read_text(encoding="utf-8"))
+        paths = [entry["path"] for entry in manifest["files"]] + [MANIFEST]
+        events.progress("uploading", done=0, total=len(paths))
+        try:
+            uploader.upload(run_dir, paths)
+            events.progress("uploading", done=len(paths), total=len(paths))
+            uploader.status("completed", {"results": results}, required=True)
+            uploader.complete(paths)
+        except UploadError as exc:
+            results["exit_code"] = int(exc.exit_code)
+            results["upload"] = {"status": "failed", "error": exc.message}
+            self._finish(run_dir, results)
+            raise
+
+
+def _cancelled_fields() -> dict[str, Any]:
+    error = CancelledError()
+    return {
+        "status": "cancelled",
+        "exit_code": int(error.exit_code),
+        "error": {"code": error.code, "message": error.message},
+    }
+
+
+def _report_failure(
+    uploader: Uploader, run_dir: Path, results: dict[str, Any], budget: float
+) -> None:
+    if isinstance(uploader, NoneUploader):
+        return
+    started = time.monotonic()
+    try:
+        uploader.upload(
+            run_dir, [name for name in FAILURE_FILES if (run_dir / name).exists()], budget=budget
+        )
+        remaining = max(budget - (time.monotonic() - started), 0.5)
+        uploader.status(results["status"], {"results": results}, budget=remaining)
+    except Exception as exc:  # noqa: BLE001 - the run's own error is what matters
+        logger.warning("could not report the %s run: %s", results["status"], exc)
 
 
 def _planned_steps(sft: dict[str, Any], rows: int) -> int | None:
