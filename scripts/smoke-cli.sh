@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.." || exit 1
 
 REFINA="${REFINA:-.venv/bin/python -m refina}"
 TMP="$(mktemp -d)"
+export REFINA_RUNS_DIR="$TMP/runs"
 trap 'rm -rf "$TMP"' EXIT
 FAILED=0
 
@@ -46,6 +47,12 @@ expect 3 "missing config file" \
 expect 5 "dataset path does not exist" \
   --engine swift --output "$TMP/out" --work-dir "$TMP/work" \
   --model "$TMP/work" --dataset "$TMP/absent.jsonl"
+
+REFINA="env -u TEACHER_API_KEY $REFINA" expect 2 "distill without TEACHER_API_KEY" \
+  distill --teacher m --student "$TMP/work" --data "$TMP/x.jsonl" --name n --work-dir "$TMP/work"
+
+expect 2 "distill --resume without --name" \
+  distill --teacher m --student "$TMP/work" --data "$TMP/x.jsonl" --resume
 
 if [[ -f "$TMP/out/noop.json" ]]; then
   printf '\033[1;32m[ OK ]\033[0m %-42s artifact written\n' "noop artifact"

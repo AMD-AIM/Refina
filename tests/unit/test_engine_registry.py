@@ -101,6 +101,9 @@ def test_spec_tables_match_previous_values():
     assert registry.spec("easydistill").dataset_purpose == "seed"
     assert registry.spec("easydistill").framework == "EasyDistill"
     assert registry.spec("noop").env is None
+    assert registry.spec("distill").env == "trl"
+    assert registry.spec("distill").dataset_purpose == "seed"
+    assert registry.spec("distill").doctor is None
 
 
 def test_unknown_engine_lists_choices():

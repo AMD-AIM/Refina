@@ -12,7 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-ENGINES: tuple[str, ...] = ("easydistill", "swift", "trl", "easydistill-swift", "noop")
+ENGINES: tuple[str, ...] = (
+    "easydistill",
+    "swift",
+    "trl",
+    "easydistill-swift",
+    "distill",
+    "noop",
+)
 
 ParamKind = Literal["str", "int", "float", "bool", "path", "dataset", "csv"]
 
@@ -63,6 +70,9 @@ class Param:
 TEACHER_ENGINES = ("easydistill", "easydistill-swift")
 TRAIN_ENGINES = ("swift", "trl", "easydistill-swift")
 DISTRIBUTED_ENGINES = ("swift", "trl", "easydistill-swift")
+API_DISTILL = ("distill",)
+# Masked in logs and in config.resolved.yaml.
+SECRET_PARAMS: tuple[str, ...] = ("teacher_api_key", "report_token")
 
 PARAMS: tuple[Param, ...] = (
     Param(
@@ -154,11 +164,12 @@ PARAMS: tuple[Param, ...] = (
         flag="--system-prompt",
         dest="system_prompt",
         help='Teacher system prompt (default: "You are a helpful assistant.").',
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         env="REFINA_SYSTEM_PROMPT",
         config_paths=(
             ("easydistill", "generation.system_prompt"),
             ("easydistill-swift", "easydistill.generation.system_prompt"),
+            ("distill", "teacher.system_prompt"),
         ),
     ),
     Param(
@@ -166,12 +177,13 @@ PARAMS: tuple[Param, ...] = (
         dest="temperature",
         help="Generation/distillation temperature (default: EasyDistill 0.7; TRL 1.0).",
         kind="float",
-        engines=("easydistill", "trl", "easydistill-swift"),
+        engines=("easydistill", "trl", "easydistill-swift", "distill"),
         env="REFINA_TEMPERATURE",
         config_paths=(
             ("easydistill", "generation.temperature"),
             ("easydistill-swift", "easydistill.generation.temperature"),
             ("trl", "trl.temperature"),
+            ("distill", "teacher.temperature"),
         ),
     ),
     Param(
@@ -179,11 +191,12 @@ PARAMS: tuple[Param, ...] = (
         dest="max_tokens",
         help="Maximum generated teacher tokens (default: 512; easydistill-swift: 1024).",
         kind="int",
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         env="REFINA_MAX_TOKENS",
         config_paths=(
             ("easydistill", "generation.max_tokens"),
             ("easydistill-swift", "easydistill.generation.max_tokens"),
+            ("distill", "teacher.max_tokens"),
         ),
     ),
     Param(
@@ -191,11 +204,12 @@ PARAMS: tuple[Param, ...] = (
         dest="max_workers",
         help="Concurrent teacher requests (default: 4).",
         kind="int",
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         env="REFINA_MAX_WORKERS",
         config_paths=(
             ("easydistill", "generation.max_workers"),
             ("easydistill-swift", "easydistill.generation.max_workers"),
+            ("distill", "teacher.max_workers"),
         ),
     ),
     Param(
@@ -261,12 +275,13 @@ PARAMS: tuple[Param, ...] = (
         dest="lora_rank",
         help="LoRA rank (default: 8).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_LORA_RANK",
         config_paths=(
             ("swift", "swift.lora_rank"),
             ("easydistill-swift", "swift.lora_rank"),
             ("trl", "lora.r"),
+            ("distill", "lora.r"),
         ),
     ),
     Param(
@@ -274,12 +289,13 @@ PARAMS: tuple[Param, ...] = (
         dest="lora_alpha",
         help="LoRA alpha (default: 32).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_LORA_ALPHA",
         config_paths=(
             ("swift", "swift.lora_alpha"),
             ("easydistill-swift", "swift.lora_alpha"),
             ("trl", "lora.lora_alpha"),
+            ("distill", "lora.lora_alpha"),
         ),
     ),
     Param(
@@ -287,39 +303,40 @@ PARAMS: tuple[Param, ...] = (
         dest="lora_dropout",
         help="TRL LoRA dropout (default: 0.05).",
         kind="float",
-        engines=("trl",),
+        engines=("trl", "distill"),
         env="REFINA_LORA_DROPOUT",
-        config_paths=(("trl", "lora.lora_dropout"),),
+        config_paths=(("trl", "lora.lora_dropout"), ("distill", "lora.lora_dropout")),
     ),
     Param(
         flag="--lora-enabled",
         dest="lora_enabled",
         help="Enable TRL LoRA (default: true; use --no-lora-enabled for full tuning).",
         kind="bool",
-        engines=("trl",),
+        engines=("trl", "distill"),
         env="REFINA_LORA_ENABLED",
-        config_paths=(("trl", "lora.enabled"),),
+        config_paths=(("trl", "lora.enabled"), ("distill", "lora.enabled")),
     ),
     Param(
         flag="--target-modules",
         dest="target_modules",
         help="Comma-separated TRL LoRA modules (default: q/k/v/o/gate/up/down projections).",
         kind="csv",
-        engines=("trl",),
+        engines=("trl", "distill"),
         env="REFINA_TARGET_MODULES",
-        config_paths=(("trl", "lora.target_modules"),),
+        config_paths=(("trl", "lora.target_modules"), ("distill", "lora.target_modules")),
     ),
     Param(
         flag="--num-train-epochs",
         dest="num_train_epochs",
         help="Training epochs (default: Swift 3; TRL 1).",
         kind="float",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_NUM_TRAIN_EPOCHS",
         config_paths=(
             ("swift", "swift.num_train_epochs"),
             ("easydistill-swift", "swift.num_train_epochs"),
             ("trl", "trl.num_train_epochs"),
+            ("distill", "sft.num_train_epochs"),
         ),
     ),
     Param(
@@ -327,12 +344,13 @@ PARAMS: tuple[Param, ...] = (
         dest="max_steps",
         help="Maximum optimizer steps (default: TRL 100; Swift framework default).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_MAX_STEPS",
         config_paths=(
             ("swift", "swift.max_steps"),
             ("easydistill-swift", "swift.max_steps"),
             ("trl", "trl.max_steps"),
+            ("distill", "sft.max_steps"),
         ),
     ),
     Param(
@@ -340,12 +358,13 @@ PARAMS: tuple[Param, ...] = (
         dest="per_device_train_batch_size",
         help="Per-device train batch size (default: 1).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_PER_DEVICE_TRAIN_BATCH_SIZE",
         config_paths=(
             ("swift", "swift.per_device_train_batch_size"),
             ("easydistill-swift", "swift.per_device_train_batch_size"),
             ("trl", "trl.per_device_train_batch_size"),
+            ("distill", "sft.per_device_train_batch_size"),
         ),
     ),
     Param(
@@ -353,12 +372,13 @@ PARAMS: tuple[Param, ...] = (
         dest="gradient_accumulation_steps",
         help="Gradient accumulation steps (default: 8).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_GRADIENT_ACCUMULATION_STEPS",
         config_paths=(
             ("swift", "swift.gradient_accumulation_steps"),
             ("easydistill-swift", "swift.gradient_accumulation_steps"),
             ("trl", "trl.gradient_accumulation_steps"),
+            ("distill", "sft.gradient_accumulation_steps"),
         ),
     ),
     Param(
@@ -366,12 +386,13 @@ PARAMS: tuple[Param, ...] = (
         dest="learning_rate",
         help="Learning rate (default: Swift 1e-4; TRL 1e-5).",
         kind="float",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_LEARNING_RATE",
         config_paths=(
             ("swift", "swift.learning_rate"),
             ("easydistill-swift", "swift.learning_rate"),
             ("trl", "trl.learning_rate"),
+            ("distill", "sft.learning_rate"),
         ),
     ),
     Param(
@@ -379,11 +400,12 @@ PARAMS: tuple[Param, ...] = (
         dest="max_length",
         help="Swift maximum sequence length (default: 2048).",
         kind="int",
-        engines=("swift", "easydistill-swift"),
+        engines=("swift", "easydistill-swift", "distill"),
         env="REFINA_MAX_LENGTH",
         config_paths=(
             ("swift", "swift.max_length"),
             ("easydistill-swift", "swift.max_length"),
+            ("distill", "sft.max_length"),
         ),
     ),
     Param(
@@ -400,12 +422,13 @@ PARAMS: tuple[Param, ...] = (
         dest="logging_steps",
         help="Log interval (default: Swift 5; TRL 1).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_LOGGING_STEPS",
         config_paths=(
             ("swift", "swift.logging_steps"),
             ("easydistill-swift", "swift.logging_steps"),
             ("trl", "trl.logging_steps"),
+            ("distill", "sft.logging_steps"),
         ),
     ),
     Param(
@@ -413,12 +436,13 @@ PARAMS: tuple[Param, ...] = (
         dest="save_steps",
         help="Checkpoint interval (default: 200).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_SAVE_STEPS",
         config_paths=(
             ("swift", "swift.save_steps"),
             ("easydistill-swift", "swift.save_steps"),
             ("trl", "trl.save_steps"),
+            ("distill", "sft.save_steps"),
         ),
     ),
     Param(
@@ -426,12 +450,13 @@ PARAMS: tuple[Param, ...] = (
         dest="save_total_limit",
         help="Maximum retained checkpoints (default: 2).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_SAVE_TOTAL_LIMIT",
         config_paths=(
             ("swift", "swift.save_total_limit"),
             ("easydistill-swift", "swift.save_total_limit"),
             ("trl", "trl.save_total_limit"),
+            ("distill", "sft.save_total_limit"),
         ),
     ),
     Param(
@@ -439,12 +464,13 @@ PARAMS: tuple[Param, ...] = (
         dest="gradient_checkpointing",
         help="Enable gradient checkpointing (default: true; use --no-gradient-checkpointing).",
         kind="bool",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_GRADIENT_CHECKPOINTING",
         config_paths=(
             ("swift", "swift.gradient_checkpointing"),
             ("easydistill-swift", "swift.gradient_checkpointing"),
             ("trl", "trl.gradient_checkpointing"),
+            ("distill", "sft.gradient_checkpointing"),
         ),
     ),
     Param(
@@ -452,9 +478,9 @@ PARAMS: tuple[Param, ...] = (
         dest="bf16",
         help="Enable TRL bfloat16 training (default: true; use --no-bf16 to disable).",
         kind="bool",
-        engines=("trl",),
+        engines=("trl", "distill"),
         env="REFINA_BF16",
-        config_paths=(("trl", "trl.bf16"),),
+        config_paths=(("trl", "trl.bf16"), ("distill", "sft.bf16")),
     ),
     Param(
         flag="--beta",
@@ -469,12 +495,13 @@ PARAMS: tuple[Param, ...] = (
         flag="--torch-dtype",
         dest="torch_dtype",
         help="Student model dtype (default: bfloat16).",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_TORCH_DTYPE",
         config_paths=(
             ("swift", "swift.torch_dtype"),
             ("easydistill-swift", "swift.torch_dtype"),
             ("trl", "model_init.torch_dtype"),
+            ("distill", "model_init.torch_dtype"),
         ),
     ),
     Param(
@@ -490,9 +517,12 @@ PARAMS: tuple[Param, ...] = (
         dest="trust_remote_code",
         help="Trust student model repository code (default: true; use --no-trust-remote-code).",
         kind="bool",
-        engines=("trl",),
+        engines=("trl", "distill"),
         env="REFINA_TRUST_REMOTE_CODE",
-        config_paths=(("trl", "model_init.trust_remote_code"),),
+        config_paths=(
+            ("trl", "model_init.trust_remote_code"),
+            ("distill", "model_init.trust_remote_code"),
+        ),
     ),
     Param(
         flag="--teacher-trust-remote-code",
@@ -525,14 +555,14 @@ PARAMS: tuple[Param, ...] = (
         dest="model_cache_dir",
         help="Where downloaded models are cached; defaults to <work-dir>/models.",
         kind="path",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="MODEL_CACHE_DIR",
     ),
     Param(
         flag="--model-revision",
         dest="model_revision",
         help="Hub revision or commit used for downloaded teacher and student models.",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="MODEL_REVISION",
     ),
     Param(
@@ -540,7 +570,7 @@ PARAMS: tuple[Param, ...] = (
         dest="resume",
         help="Resume from the latest checkpoint already under --output.",
         kind="bool",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_RESUME",
     ),
     Param(
@@ -582,7 +612,7 @@ PARAMS: tuple[Param, ...] = (
         dest="device",
         help="Logical GPU index for a single-process training run (default: 0).",
         kind="int",
-        engines=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
         env="REFINA_DEVICE",
         default=0,
     ),
@@ -645,25 +675,27 @@ PARAMS: tuple[Param, ...] = (
         flag="--teacher-base-url",
         dest="teacher_base_url",
         help="OpenAI-compatible teacher endpoint, e.g. http://127.0.0.1:8000/v1.",
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         required=TEACHER_ENGINES,
         config_fallback=True,
         env="TEACHER_BASE_URL",
+        config_paths=(("distill", "teacher.base_url"),),
     ),
     Param(
         flag="--teacher-model-id",
         dest="teacher_model_id",
         help="Model id as served by the teacher endpoint.",
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         required=TEACHER_ENGINES,
         config_fallback=True,
         env="TEACHER_MODEL_ID",
+        config_paths=(("distill", "teacher.model"),),
     ),
     Param(
         flag="--teacher-api-key",
         dest="teacher_api_key",
         help="Teacher API key; vLLM ignores it, remote endpoints need it.",
-        engines=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
         env="TEACHER_API_KEY",
         default="EMPTY",
     ),
@@ -672,8 +704,8 @@ PARAMS: tuple[Param, ...] = (
         dest="input",
         help="Seed instructions: local path or network/Hub URI.",
         kind="dataset",
-        engines=TEACHER_ENGINES,
-        required=TEACHER_ENGINES,
+        engines=(*TEACHER_ENGINES, "distill"),
+        required=(*TEACHER_ENGINES, "distill"),
         config_fallback=True,
         env="INPUT_URI",
     ),
@@ -682,8 +714,8 @@ PARAMS: tuple[Param, ...] = (
         dest="student",
         help="Student weights: local path, hf://org/model or ms://org/model.",
         kind="path",
-        engines=TRAIN_ENGINES,
-        required=TRAIN_ENGINES,
+        engines=(*TRAIN_ENGINES, "distill"),
+        required=(*TRAIN_ENGINES, "distill"),
         env="STUDENT_MODEL",
         aliases=("--model",),
     ),
@@ -706,6 +738,79 @@ PARAMS: tuple[Param, ...] = (
         config_fallback=True,
         env="DATASET_URI",
         aliases=("--data",),
+    ),
+    Param(
+        flag="--project",
+        dest="project",
+        help="Project folder under the runs directory (default: refina).",
+        engines=API_DISTILL,
+        env="REFINA_PROJECT",
+        default="refina",
+    ),
+    Param(
+        flag="--name",
+        dest="name",
+        help="Run name; the run directory is <runs>/<project>/<name> (default: the run id).",
+        engines=API_DISTILL,
+        env="REFINA_NAME",
+    ),
+    Param(
+        flag="--merge",
+        dest="merge",
+        help="Also write LoRA-merged full weights to merged/ (default: false).",
+        kind="bool",
+        engines=API_DISTILL,
+        env="REFINA_MERGE",
+        config_paths=(("distill", "merge"),),
+    ),
+    Param(
+        flag="--samples",
+        dest="samples",
+        help="Hold out the last N prompts and write teacher/student answers to samples.jsonl.",
+        kind="int",
+        engines=API_DISTILL,
+        env="REFINA_SAMPLES",
+        config_paths=(("distill", "samples.count"),),
+    ),
+    Param(
+        flag="--keep-truncated",
+        dest="keep_truncated",
+        help="Train on teacher answers cut off by max_tokens (default: dropped).",
+        kind="bool",
+        engines=API_DISTILL,
+        env="REFINA_KEEP_TRUNCATED",
+        config_paths=(("distill", "filter.keep_truncated"),),
+    ),
+    Param(
+        flag="--keep-reasoning",
+        dest="keep_reasoning",
+        help="Train on the teacher's reasoning_content as <think>...</think> (default: dropped).",
+        kind="bool",
+        engines=API_DISTILL,
+        env="REFINA_KEEP_REASONING",
+        config_paths=(("distill", "filter.keep_reasoning"),),
+    ),
+    Param(
+        flag="--upload",
+        dest="upload",
+        help="Result upload backend: none | presigned (default: presigned if --report-url is set).",
+        engines=API_DISTILL,
+        env="REFINA_UPLOAD",
+        config_paths=(("distill", "upload.backend"),),
+    ),
+    Param(
+        flag="--report-url",
+        dest="report_url",
+        help="Base URL of the run status/upload service (see docs/upload-contract.md).",
+        engines=API_DISTILL,
+        env="REFINA_REPORT_URL",
+    ),
+    Param(
+        flag="--report-token",
+        dest="report_token",
+        help="Bearer token for --report-url; prefer the REFINA_REPORT_TOKEN variable.",
+        engines=API_DISTILL,
+        env="REFINA_REPORT_TOKEN",
     ),
 )
 

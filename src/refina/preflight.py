@@ -115,3 +115,54 @@ def trl_arg_names() -> set[str]:
     except ImportError:
         return set()
     return {f.name for f in dataclasses.fields(DistillationConfig)}
+
+
+def estimate_training_bytes(weight_bytes: int, *, lora: bool) -> int:
+    """Rough single-GPU training footprint: weights, grads/optimizer state, plus activations.
+
+    LoRA keeps the frozen weights plus a small adapter; full tuning in bf16 with
+    AdamW needs about five times the weights.
+    """
+    return int(weight_bytes * (1.25 if lora else 5)) + (4 << 30)
+
+
+def _weight_bytes(student: Path) -> int:
+    if student.is_file():
+        return student.stat().st_size
+    return sum(
+        p.stat().st_size
+        for pattern in ("*.safetensors", "*.bin", "*.pt")
+        for p in student.rglob(pattern)
+        if p.is_file()
+    )
+
+
+def check_student_fits(student: Path, *, lora: bool, device_bytes: int | None) -> None:
+    if device_bytes is None:
+        logger.info("no GPU memory size available; skipping the student fit check")
+        return
+    weights = _weight_bytes(student)
+    need = estimate_training_bytes(weights, lora=lora)
+    logger.info(
+        "student %.1f GB of weights, ~%.1f GiB to train (%s) on a %.1f GiB GPU",
+        weights / 1e9,
+        need / 2**30,
+        "LoRA" if lora else "full",
+        device_bytes / 2**30,
+    )
+    if need > 0.95 * device_bytes:
+        hint = "use a smaller student" if lora else "keep LoRA on (--lora-enabled)"
+        raise PreflightError(
+            f"student needs ~{need / 2**30:.1f} GiB to train ({'LoRA' if lora else 'full'}) "
+            f"but the GPU has {device_bytes / 2**30:.1f} GiB; {hint}"
+        )
+
+
+def gpu_total_bytes() -> int | None:
+    try:
+        import torch
+    except ImportError:
+        return None
+    if not torch.cuda.is_available():
+        return None
+    return int(torch.cuda.get_device_properties(0).total_memory)

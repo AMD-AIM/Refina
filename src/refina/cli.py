@@ -18,7 +18,7 @@ from typing import Any
 
 import yaml
 
-from . import events, launcher, preflight
+from . import events, launcher, preflight, redact
 from . import params as P
 from .config import (
     apply_config_overrides,
@@ -124,6 +124,14 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import main as doctor_main
 
         return doctor_main(raw_argv[1:])
+    if raw_argv[:1] == ["distill"]:
+        from .distill_cli import distill_argv
+
+        try:
+            raw_argv = distill_argv(raw_argv[1:], os.environ)
+        except UsageError as exc:
+            logger.error("[%s] %s", exc.code, exc.message)
+            return int(exc.exit_code)
     args = build_parser().parse_args(raw_argv)
     started = False
     try:
@@ -211,6 +219,10 @@ def build_context(args: dict[str, Any]) -> RunContext:
     args["engine"] = engine_name
 
     params = merge_sources(engine_name, args, env)
+    for dest in P.SECRET_PARAMS:
+        secret = params.get(dest)
+        if secret and secret != "EMPTY":
+            redact.register(str(secret))
     deferred = check_required(params)
 
     run_id = params.get("run_id") or generate_run_id()
@@ -251,6 +263,7 @@ def execute(ctx: RunContext) -> RunResult:
     preflight.check_writable(ctx.output_dir, "output")
     preflight.check_writable(ctx.work_dir, "work dir")
     preflight.check_space(ctx.output_dir)
+    engine.precheck(ctx)
 
     specs = engine.dataset_specs(ctx)
     events.stage("downloading")
@@ -263,7 +276,8 @@ def execute(ctx: RunContext) -> RunResult:
     if ctx.cancellation.requested:
         raise CancelledError("cancelled before the engine started")
 
-    events.stage("training")
+    if not engine.manages_stages:
+        events.stage("training")
     result = engine.run(ctx)
     for artifact in result.artifacts:
         logger.info("artifact: %s", artifact)

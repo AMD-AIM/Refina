@@ -19,6 +19,7 @@ class ExitCode(IntEnum):
     PREFLIGHT_FAILED = 7
     ENGINE_FAILED = 8
     OOM = 9
+    UPLOAD_FAILED = 10
     INTERNAL = 70
     CANCELLED = 130
 
@@ -71,6 +72,18 @@ class TeacherUnavailableError(DistillRunError):
     exit_code = ExitCode.TEACHER_UNAVAILABLE
 
 
+class TeacherAuthError(ConfigError):
+    code = "TeacherAuthFailed"
+
+
+class TeacherModelError(ConfigError):
+    code = "TeacherModelNotFound"
+
+
+class TeacherRateLimitedError(TeacherUnavailableError):
+    code = "TeacherRateLimited"
+
+
 class PreflightError(DistillRunError):
     code = "PreflightFailed"
     exit_code = ExitCode.PREFLIGHT_FAILED
@@ -92,6 +105,13 @@ class CancelledError(DistillRunError):
 
     def __init__(self, message: str = "cancelled by signal") -> None:
         super().__init__(message)
+
+
+class UploadError(DistillRunError):
+    """Training finished but its results could not be uploaded; the run directory is intact."""
+
+    code = "UploadFailed"
+    exit_code = ExitCode.UPLOAD_FAILED
 
 
 class InternalError(DistillRunError):

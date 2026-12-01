@@ -190,9 +190,50 @@ def test_removed_detection_engines_are_unknown(name, tmp_path):
     assert main(["--engine", name, "--output", str(tmp_path / "o")]) == ExitCode.USAGE
 
 
+def test_precheck_runs_before_dataset_resolve(run_dirs, tmp_path, monkeypatch):
+    from refina.engines import base
+
+    work, output = run_dirs
+    calls: list[str] = []
+
+    def precheck(self, ctx):
+        calls.append(ctx.engine)
+        raise UsageError("precheck says no")
+
+    def dataset_specs(self, ctx):
+        return {"input": base.make_spec(ctx, str(tmp_path / "absent.jsonl"))}
+
+    from refina.engines.noop import NoopEngine
+
+    monkeypatch.setattr(NoopEngine, "precheck", precheck)
+    monkeypatch.setattr(NoopEngine, "dataset_specs", dataset_specs)
+    code = main(["--engine", "noop", "--output", str(output), "--work-dir", str(work)])
+    assert code == ExitCode.USAGE
+    assert calls == ["noop"]
+
+
+def test_engine_that_manages_stages_gets_no_training_event(run_dirs, monkeypatch, emitted_events):
+    from refina.engines.noop import NoopEngine
+
+    work, output = run_dirs
+    monkeypatch.setattr(NoopEngine, "manages_stages", True, raising=False)
+    code = main(["--engine", "noop", "--output", str(output), "--work-dir", str(work)])
+    assert code == ExitCode.OK
+    stages = [e["stage"] for e in emitted_events if e["event"] == "stage"]
+    assert stages == ["downloading"]
+
+
+def test_default_engine_gets_downloading_then_training(run_dirs, emitted_events):
+    work, output = run_dirs
+    assert main(["--engine", "noop", "--output", str(output), "--work-dir", str(work)]) == 0
+    stages = [e["stage"] for e in emitted_events if e["event"] == "stage"]
+    assert stages == ["downloading", "training"]
+    assert emitted_events[-1]["event"] == "exit"
+
+
 def test_engine_names_are_exactly_the_distillation_set():
     from refina import params as P
     from refina.engines import registry
 
-    assert P.ENGINES == ("easydistill", "swift", "trl", "easydistill-swift", "noop")
+    assert P.ENGINES == ("easydistill", "swift", "trl", "easydistill-swift", "distill", "noop")
     assert set(registry.available()) == set(P.ENGINES)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -18,6 +19,7 @@ _CONTRACT_ENV = {
     "LOCAL_RANK",
     "MASTER_PORT",
     "ACCELERATE_CONFIG_FILE",
+    "INSTANCE_ID",
 }
 
 
@@ -29,9 +31,49 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("REFINA_RUNS_DIR", str(tmp_path / "runs"))
     # Inside the image the default envs root holds real engine venvs, and the CLI
     # would exec into one of them, replacing the pytest process.
     monkeypatch.setenv("REFINA_ENVS_ROOT", str(tmp_path / "no-engine-envs"))
+    from refina import redact
+
+    saved = set(redact._SECRETS)
+    yield
+    redact._SECRETS.clear()
+    redact._SECRETS.update(saved)
+
+
+class _EventCollector(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[dict] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from refina import events
+
+        parsed = events.parse(record.getMessage())
+        if parsed is not None:
+            self.events.append(parsed)
+
+
+@pytest.fixture
+def emitted_events():
+    """``REFINA_EVENT`` payloads logged during the test, parsed, in order."""
+    collector = _EventCollector()
+    logger = logging.getLogger("refina.events")
+    logger.addHandler(collector)
+    yield collector.events
+    logger.removeHandler(collector)
+
+
+@pytest.fixture
+def fake_teacher():
+    from tests.fake_teacher import FakeTeacher
+
+    teacher = FakeTeacher()
+    teacher.base_url = teacher.start()
+    yield teacher
+    teacher.stop()
 
 
 @pytest.fixture

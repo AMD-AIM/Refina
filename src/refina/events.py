@@ -7,7 +7,11 @@ has ``event`` and ``time`` (UTC, RFC 3339)::
     REFINA_EVENT {"event": "exit", "exit_code": 5, "code": "IntegrityCheckFailed",
                   "stage": "downloading", ...}
 
-Stages, in order: ``downloading``, ``training``.
+Stages, in order: ``downloading``, ``generating``, ``training``, ``uploading``;
+engines that have no generation or upload step simply skip them. ``progress``
+events carry the stage plus stage-specific counters::
+
+    REFINA_EVENT {"event": "progress", "stage": "generating", "done": 10, "total": 200, ...}
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 MARKER = "REFINA_EVENT"
-STAGES = ("downloading", "training")
+STAGES = ("downloading", "generating", "training", "uploading")
 
 logger = logging.getLogger("refina.events")
 # The service parses these lines, so LOG_LEVEL=WARNING must not hide them.
@@ -47,6 +51,12 @@ def stage(name: str) -> None:
         return
     _current["stage"] = name
     emit("stage", stage=name)
+
+
+def progress(stage: str, **fields: Any) -> None:
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage {stage!r}")
+    emit("progress", stage=stage, **fields)
 
 
 def current_stage() -> str | None:

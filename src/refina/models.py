@@ -175,7 +175,7 @@ def resolve_model_params(ctx: RunContext) -> None:
     """Replace model URI parameters with local paths in a RunContext."""
     engine = ctx.engine
     names = ("student", "teacher") if engine == "trl" else ("student",)
-    if engine not in {"swift", "trl", "easydistill-swift"}:
+    if engine not in {"swift", "trl", "easydistill-swift", "distill"}:
         return
     params = ctx.params
     revision = params.get("model_revision")
