@@ -124,6 +124,14 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import main as doctor_main
 
         return doctor_main(raw_argv[1:])
+    if raw_argv[:1] == ["distill"]:
+        from .distill_cli import distill_argv
+
+        try:
+            raw_argv = distill_argv(raw_argv[1:], os.environ)
+        except UsageError as exc:
+            logger.error("[%s] %s", exc.code, exc.message)
+            return int(exc.exit_code)
     args = build_parser().parse_args(raw_argv)
     started = False
     try:
