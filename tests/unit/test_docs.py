@@ -15,7 +15,9 @@ def read(relative: str) -> str:
 
 def test_readme_first_screen_is_the_distill_quick_start():
     first_screen = "\n".join(read("README.md").splitlines()[:40])
-    assert 'uv pip install "refina[distill] @ git+https://github.com/AMD-AIM/Refina"' in first_screen
+    assert (
+        'uv pip install "refina[distill] @ git+https://github.com/AMD-AIM/Refina"' in first_screen
+    )
     assert "refina distill" in first_screen
     assert "TEACHER_API_KEY" in first_screen
     assert "REFINA_REPORT_URL" in first_screen

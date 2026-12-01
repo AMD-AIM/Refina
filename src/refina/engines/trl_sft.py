@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from ..errors import DistillRunError, classify
+from ..errors import DistillRunError, EngineError, classify
 from ..signals import Cancellation
 from .swift import latest_checkpoint
 
@@ -223,117 +223,86 @@ def train_sft(
 ) -> SftResult:
     started = time.monotonic()
     try:
-        return _train_sft(
-            student=student,
-            sft_path=sft_path,
-            run_dir=run_dir,
-            args=args,
-            lora=lora,
-            model_init=model_init,
-            merge=merge,
-            resume=resume,
-            cancellation=cancellation,
-            on_metrics=on_metrics,
-            on_checkpoint=on_checkpoint,
-            sample_prompts=sample_prompts,
-            sample_max_new_tokens=sample_max_new_tokens,
-            started=started,
+        import torch
+        from datasets import load_dataset
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from trl import SFTConfig, SFTTrainer
+
+        run_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_root = run_dir / CHECKPOINT_DIR
+        kwargs = sft_config_kwargs(args, run_dir)
+        if kwargs.get("bf16") and not torch.cuda.is_available():
+            logger.warning("no GPU visible; training in float32 instead of bf16")
+            kwargs["bf16"] = False
+        config = SFTConfig(**kwargs)
+
+        init = _model_init_kwargs(model_init)
+        tokenizer = AutoTokenizer.from_pretrained(
+            str(student), trust_remote_code=bool(init.get("trust_remote_code", False))
+        )
+        model = AutoModelForCausalLM.from_pretrained(str(student), **init)
+        peft = lora_config(lora)
+        dataset = load_dataset("json", data_files=str(sft_path), split="train")
+
+        samples_per_step = int(kwargs["per_device_train_batch_size"]) * int(
+            kwargs["gradient_accumulation_steps"]
+        )
+        writer = MetricsWriter(
+            run_dir / METRICS_FILE,
+            samples_per_step=samples_per_step,
+            on_row=on_metrics,
+            peak_memory=cuda_peak_memory_gb,
+        )
+        trainer = SFTTrainer(
+            model=model,
+            args=config,
+            train_dataset=dataset,
+            processing_class=tokenizer,
+            peft_config=peft,
+            callbacks=[_hooks(writer, cancellation, checkpoint_root, on_checkpoint)],
+        )
+        checkpoint = latest_checkpoint(checkpoint_root) if resume else None
+        if checkpoint is not None:
+            logger.info("resuming SFT from %s", checkpoint)
+        elif resume:
+            logger.info("no checkpoint under %s; training from scratch", checkpoint_root)
+        trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
+
+        adapter_dir: Path | None = None
+        merged_dir: Path | None = None
+        if peft is not None:
+            adapter_dir = run_dir / ADAPTER_DIR
+            trainer.save_model(str(adapter_dir))
+            final_model = trainer.model
+            if merge:
+                merged_dir = run_dir / MERGED_DIR
+                final_model = trainer.model.merge_and_unload()
+                final_model.save_pretrained(str(merged_dir))
+                tokenizer.save_pretrained(str(merged_dir))
+        else:
+            merged_dir = run_dir / MERGED_DIR
+            trainer.save_model(str(merged_dir))
+            final_model = trainer.model
+
+        samples: list[str] = []
+        if sample_prompts and not cancellation.requested:
+            samples = generate_samples(
+                final_model, tokenizer, sample_prompts, sample_max_new_tokens
+            )
+
+        return SftResult(
+            adapter_dir=adapter_dir,
+            merged_dir=merged_dir,
+            steps=int(trainer.state.global_step),
+            final_loss=writer.final_loss,
+            peak_memory_gb=cuda_peak_memory_gb(),
+            seconds=round(time.monotonic() - started, 3),
+            samples=samples,
         )
     except DistillRunError:
         raise
+    except ImportError as exc:
+        raise EngineError(f"{exc}; install the distill extra: refina[distill]") from exc
     except Exception as exc:
         logger.exception("SFT training failed")
         raise classify(exc) from exc
-
-
-def _train_sft(
-    *,
-    student: Path,
-    sft_path: Path,
-    run_dir: Path,
-    args: dict[str, Any],
-    lora: dict[str, Any],
-    model_init: dict[str, Any],
-    merge: bool,
-    resume: bool,
-    cancellation: Cancellation,
-    on_metrics: Callable[[dict[str, Any]], None] | None,
-    on_checkpoint: Callable[[Path], None] | None,
-    sample_prompts: list[list[dict[str, Any]]] | None,
-    sample_max_new_tokens: int,
-    started: float,
-) -> SftResult:
-    import torch
-    from datasets import load_dataset
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-    from trl import SFTConfig, SFTTrainer
-
-    run_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_root = run_dir / CHECKPOINT_DIR
-    kwargs = sft_config_kwargs(args, run_dir)
-    if kwargs.get("bf16") and not torch.cuda.is_available():
-        logger.warning("no GPU visible; training in float32 instead of bf16")
-        kwargs["bf16"] = False
-    config = SFTConfig(**kwargs)
-
-    init = _model_init_kwargs(model_init)
-    tokenizer = AutoTokenizer.from_pretrained(
-        str(student), trust_remote_code=bool(init.get("trust_remote_code", False))
-    )
-    model = AutoModelForCausalLM.from_pretrained(str(student), **init)
-    peft = lora_config(lora)
-    dataset = load_dataset("json", data_files=str(sft_path), split="train")
-
-    samples_per_step = int(kwargs["per_device_train_batch_size"]) * int(
-        kwargs["gradient_accumulation_steps"]
-    )
-    writer = MetricsWriter(
-        run_dir / METRICS_FILE,
-        samples_per_step=samples_per_step,
-        on_row=on_metrics,
-        peak_memory=cuda_peak_memory_gb,
-    )
-    trainer = SFTTrainer(
-        model=model,
-        args=config,
-        train_dataset=dataset,
-        processing_class=tokenizer,
-        peft_config=peft,
-        callbacks=[_hooks(writer, cancellation, checkpoint_root, on_checkpoint)],
-    )
-    checkpoint = latest_checkpoint(checkpoint_root) if resume else None
-    if checkpoint is not None:
-        logger.info("resuming SFT from %s", checkpoint)
-    elif resume:
-        logger.info("no checkpoint under %s; training from scratch", checkpoint_root)
-    trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
-
-    adapter_dir: Path | None = None
-    merged_dir: Path | None = None
-    if peft is not None:
-        adapter_dir = run_dir / ADAPTER_DIR
-        trainer.save_model(str(adapter_dir))
-        final_model = trainer.model
-        if merge:
-            merged_dir = run_dir / MERGED_DIR
-            final_model = trainer.model.merge_and_unload()
-            final_model.save_pretrained(str(merged_dir))
-            tokenizer.save_pretrained(str(merged_dir))
-    else:
-        merged_dir = run_dir / MERGED_DIR
-        trainer.save_model(str(merged_dir))
-        final_model = trainer.model
-
-    samples: list[str] = []
-    if sample_prompts and not cancellation.requested:
-        samples = generate_samples(final_model, tokenizer, sample_prompts, sample_max_new_tokens)
-
-    return SftResult(
-        adapter_dir=adapter_dir,
-        merged_dir=merged_dir,
-        steps=int(trainer.state.global_step),
-        final_loss=writer.final_loss,
-        peak_memory_gb=cuda_peak_memory_gb(),
-        seconds=round(time.monotonic() - started, 3),
-        samples=samples,
-    )

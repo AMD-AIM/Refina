@@ -181,7 +181,6 @@ class DistillEngine(Engine):
             self._finish(run_dir, results)
             self._publish(uploader, run_dir, results)
         finally:
-            reporter.stop()
             detach_log()
         return RunResult(artifacts=[run_dir], message=f"run directory {run_dir}")
 

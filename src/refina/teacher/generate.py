@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from ..errors import CancelledError, EngineError, TeacherAuthError
+from ..errors import CancelledError, EngineError
 from ..signals import Cancellation
 from .client import TeacherClient, TeacherRequestError
 
@@ -170,29 +170,24 @@ def generate(
         ):
             pending: set[Future[None]] = set()
             queue = iter(todo)
-            try:
-                while True:
-                    while len(pending) < max(1, workers):
-                        if cancellation is not None and cancellation.requested:
-                            cancelled = True
-                            break
-                        item = next(queue, None)
-                        if item is None:
-                            break
-                        pending.add(pool.submit(ask, *item))
-                        requests += 1
-                    if not pending:
+            while True:
+                while len(pending) < max(1, workers):
+                    if cancellation is not None and cancellation.requested:
+                        cancelled = True
                         break
-                    finished, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for future in finished:
-                        future.result()
-                        completed += 1
-                        if completed % progress_every == 0:
-                            report()
-            except TeacherAuthError:
-                for future in pending:
-                    future.cancel()
-                raise
+                    item = next(queue, None)
+                    if item is None:
+                        break
+                    pending.add(pool.submit(ask, *item))
+                    requests += 1
+                if not pending:
+                    break
+                finished, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    future.result()
+                    completed += 1
+                    if completed % progress_every == 0:
+                        report()
     finally:
         with (run_dir / FAILED_FILE).open("w", encoding="utf-8") as failed_handle:
             for failure in sorted(failures, key=lambda row: row["index"]):
