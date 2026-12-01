@@ -92,6 +92,49 @@ def test_lora_config_defaults():
     assert lora_config({"enabled": False}) is None
 
 
+@pytest.mark.parametrize("thinking", [False, True])
+def test_generate_samples_sets_enable_thinking(thinking):
+    torch = pytest.importorskip("torch")
+    from refina.engines.trl_sft import generate_samples
+
+    class Encoded(dict):
+        def to(self, device):
+            return self
+
+    class Tokenizer:
+        pad_token_id = 0
+        eos_token_id = 0
+
+        def __init__(self) -> None:
+            self.template_kwargs: list[dict] = []
+
+        def apply_chat_template(self, messages, **kwargs):
+            self.template_kwargs.append(kwargs)
+            return "prompt"
+
+        def __call__(self, text, **kwargs):
+            return Encoded(input_ids=torch.tensor([[1, 2]]))
+
+        def decode(self, tokens, **kwargs):
+            return " ".join(str(int(t)) for t in tokens)
+
+    class Model:
+        device = "cpu"
+
+        def eval(self):
+            return self
+
+        def generate(self, **kwargs):
+            return torch.tensor([[1, 2, 7]])
+
+    tokenizer = Tokenizer()
+    samples = generate_samples(
+        Model(), tokenizer, [[{"role": "user", "content": "q"}]], 4, thinking=thinking
+    )
+    assert samples == ["7"]
+    assert tokenizer.template_kwargs[0]["enable_thinking"] is thinking
+
+
 @pytest.fixture
 def tiny_model(tmp_path: Path) -> Path:
     pytest.importorskip("trl")

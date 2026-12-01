@@ -282,9 +282,9 @@ class TeacherClient:
             entry = next((m for m in models if m.get("id") == self.model), None)
             if entry is None or not is_text_model(entry):
                 text_models = [str(m.get("id")) for m in models if is_text_model(m)]
-                reason = "is not served" if entry is None else "does not produce text"
+                reason = "is not served by" if entry is None else "does not produce text on"
                 raise TeacherModelError(
-                    f"teacher model {self.model!r} {reason} by {self.base_url}; "
+                    f"teacher model {self.model!r} {reason} {self.base_url}; "
                     f"text models: {', '.join(text_models) or 'none'}"
                 )
         try:

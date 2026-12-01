@@ -186,7 +186,12 @@ def _hooks(
 
 
 def generate_samples(
-    model: Any, tokenizer: Any, prompts: list[list[dict[str, Any]]], max_new_tokens: int
+    model: Any,
+    tokenizer: Any,
+    prompts: list[list[dict[str, Any]]],
+    max_new_tokens: int,
+    *,
+    thinking: bool = False,
 ) -> list[str]:
     import torch
 
@@ -194,7 +199,10 @@ def generate_samples(
     pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
     samples: list[str] = []
     for messages in prompts:
-        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        # Templates without a thinking switch (anything but Qwen3-style) ignore the kwarg.
+        text = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True, enable_thinking=thinking
+        )
         encoded = tokenizer(text, return_tensors="pt", add_special_tokens=False).to(model.device)
         with torch.no_grad():
             output = model.generate(
@@ -220,6 +228,7 @@ def train_sft(
     on_checkpoint: Callable[[Path], None] | None = None,
     sample_prompts: list[list[dict[str, Any]]] | None = None,
     sample_max_new_tokens: int = 512,
+    sample_thinking: bool = False,
 ) -> SftResult:
     started = time.monotonic()
     try:
@@ -287,7 +296,11 @@ def train_sft(
         samples: list[str] = []
         if sample_prompts and not cancellation.requested:
             samples = generate_samples(
-                final_model, tokenizer, sample_prompts, sample_max_new_tokens
+                final_model,
+                tokenizer,
+                sample_prompts,
+                sample_max_new_tokens,
+                thinking=sample_thinking,
             )
 
         return SftResult(

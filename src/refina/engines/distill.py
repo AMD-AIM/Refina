@@ -286,6 +286,7 @@ class DistillEngine(Engine):
             on_checkpoint=on_checkpoint,
             sample_prompts=held_out or None,
             sample_max_new_tokens=int(samples.get("max_new_tokens", 512)),
+            sample_thinking=bool(filters.get("keep_reasoning")),
         )
         results["stages"]["training"] = {
             "steps": trained.steps,

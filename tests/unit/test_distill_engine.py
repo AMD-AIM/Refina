@@ -220,6 +220,12 @@ def test_samples_hold_out_prompts(fake_teacher, setup, fake_sft):
     assert samples[0]["teacher"] == f"A:{PROMPTS[3]}"
     assert samples[0]["student"] == f"S:{PROMPTS[3]}"
     assert read_json(run / "results.json")["stages"]["filtering"]["held_out"] == 2
+    assert fake_sft.calls[-1]["sample_thinking"] is False
+
+
+def test_keep_reasoning_samples_with_thinking(fake_teacher, setup, fake_sft):
+    assert distill(fake_teacher, setup, "--samples", "1", "--keep-reasoning") == ExitCode.OK
+    assert fake_sft.calls[-1]["sample_thinking"] is True
 
 
 def test_system_prompt_is_prepended(fake_teacher, setup, fake_sft):
