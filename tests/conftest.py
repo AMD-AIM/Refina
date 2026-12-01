@@ -35,6 +35,16 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def fake_teacher():
+    from tests.fake_teacher import FakeTeacher
+
+    teacher = FakeTeacher()
+    teacher.base_url = teacher.start()
+    yield teacher
+    teacher.stop()
+
+
+@pytest.fixture
 def run_dirs(tmp_path: Path) -> tuple[Path, Path]:
     work = tmp_path / "work"
     output = tmp_path / "output"

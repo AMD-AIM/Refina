@@ -71,6 +71,18 @@ class TeacherUnavailableError(DistillRunError):
     exit_code = ExitCode.TEACHER_UNAVAILABLE
 
 
+class TeacherAuthError(ConfigError):
+    code = "TeacherAuthFailed"
+
+
+class TeacherModelError(ConfigError):
+    code = "TeacherModelNotFound"
+
+
+class TeacherRateLimitedError(TeacherUnavailableError):
+    code = "TeacherRateLimited"
+
+
 class PreflightError(DistillRunError):
     code = "PreflightFailed"
     exit_code = ExitCode.PREFLIGHT_FAILED
