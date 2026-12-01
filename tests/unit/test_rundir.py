@@ -7,18 +7,9 @@ import json
 import logging
 from pathlib import Path
 
-import pytest
 import yaml
 
 from refina import redact, rundir
-
-
-@pytest.fixture(autouse=True)
-def _clean_secrets():
-    saved = set(redact._SECRETS)
-    yield
-    redact._SECRETS.clear()
-    redact._SECRETS.update(saved)
 
 
 def test_runs_root_precedence(tmp_path, monkeypatch):

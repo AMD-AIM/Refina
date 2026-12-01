@@ -235,5 +235,5 @@ def test_engine_names_are_exactly_the_distillation_set():
     from refina import params as P
     from refina.engines import registry
 
-    assert P.ENGINES == ("easydistill", "swift", "trl", "easydistill-swift", "noop")
+    assert P.ENGINES == ("easydistill", "swift", "trl", "easydistill-swift", "distill", "noop")
     assert set(registry.available()) == set(P.ENGINES)

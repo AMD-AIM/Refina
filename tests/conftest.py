@@ -19,6 +19,7 @@ _CONTRACT_ENV = {
     "LOCAL_RANK",
     "MASTER_PORT",
     "ACCELERATE_CONFIG_FILE",
+    "INSTANCE_ID",
 }
 
 
@@ -33,6 +34,12 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # Inside the image the default envs root holds real engine venvs, and the CLI
     # would exec into one of them, replacing the pytest process.
     monkeypatch.setenv("REFINA_ENVS_ROOT", str(tmp_path / "no-engine-envs"))
+    from refina import redact
+
+    saved = set(redact._SECRETS)
+    yield
+    redact._SECRETS.clear()
+    redact._SECRETS.update(saved)
 
 
 class _EventCollector(logging.Handler):

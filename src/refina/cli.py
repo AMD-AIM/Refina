@@ -18,7 +18,7 @@ from typing import Any
 
 import yaml
 
-from . import events, launcher, preflight
+from . import events, launcher, preflight, redact
 from . import params as P
 from .config import (
     apply_config_overrides,
@@ -211,6 +211,10 @@ def build_context(args: dict[str, Any]) -> RunContext:
     args["engine"] = engine_name
 
     params = merge_sources(engine_name, args, env)
+    for dest in P.SECRET_PARAMS:
+        secret = params.get(dest)
+        if secret and secret != "EMPTY":
+            redact.register(str(secret))
     deferred = check_required(params)
 
     run_id = params.get("run_id") or generate_run_id()

@@ -44,6 +44,7 @@ easydistill = "refina.engines.easydistill:SPEC"
 swift = "refina.engines.swift:SPEC"
 trl = "refina.engines.trl:SPEC"
 easydistill-swift = "refina.engines.easydistill_swift:SPEC"
+distill = "refina.engines.distill:SPEC"
 noop = "refina.engines.noop:SPEC"
 
 [tool.setuptools.packages.find]
