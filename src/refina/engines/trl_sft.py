@@ -147,15 +147,19 @@ class MetricsWriter:
         return row
 
 
+# transformers 5.x turns Hub kernels on when use_kernels is not passed, and the first
+# model.train() then downloads them from the Hub.
 def _model_init_kwargs(model_init: dict[str, Any]) -> dict[str, Any]:
-    import torch
-
     kwargs = dict(model_init)
     dtype = kwargs.pop("torch_dtype", None) or kwargs.pop("dtype", None)
     if isinstance(dtype, str) and dtype != "auto":
+        import torch
+
         dtype = getattr(torch, dtype)
     if dtype is not None:
         kwargs["dtype"] = dtype
+    if kwargs.get("use_kernels") is None:
+        kwargs["use_kernels"] = False
     return kwargs
 
 

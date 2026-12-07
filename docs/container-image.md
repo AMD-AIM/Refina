@@ -70,7 +70,7 @@ docker run --rm $IMG doctor
 | `Entrypoint` | `["refina"]` |
 | `Cmd` | `["--help"]` |
 | `WorkingDir` | `/opt/refina` |
-| `Env` | `REFINA_ENVS_ROOT=/opt/refina/.venvs`, `PATH=/opt/refina/.venvs/core/bin:/opt/venv/bin:/opt/rocm/bin:...`, `HF_ENDPOINT=https://hf-mirror.com`, `HF_HUB_DISABLE_XET=1`, `PYTHONUNBUFFERED=1` |
+| `Env` | `REFINA_ENVS_ROOT=/opt/refina/.venvs`, `PATH=/opt/refina/.venvs/core/bin:/opt/venv/bin:/opt/rocm/bin:...`, `HF_ENDPOINT=https://hf-mirror.com`, `HF_HUB_DISABLE_XET=1`, `USE_HUB_KERNELS=NO`, `PYTHONUNBUFFERED=1` |
 | Labels | `io.amd.rocm.arch=gfx1100`, `refina.gpu-mode=single-gpu`, `org.opencontainers.image.revision` (full commit), `org.opencontainers.image.base.name` |
 
 The venvs record their own path in `.refina-runtime`; they only work at
@@ -82,6 +82,14 @@ container sees is decided by whoever starts it (the Kubernetes device plugin,
 or `docker run --device`); a device mask baked into the image hides that GPU
 whenever it is not the one the image was built next to. Home, work and output
 directories belong to the caller as well.
+
+transformers 5.x turns Hugging Face Hub kernels on by default and downloads
+them on the first training step. A slow download fails the run, the download
+bypasses refina's own fetch retries and cache, and the kernels it picks (for
+example `kernels/amd/aiter-rope`) are not validated on gfx1100, so the image
+sets `USE_HUB_KERNELS=NO`. The variable wins over `use_kernels: true` under
+`model_init`; to try Hub kernels, start the container with
+`-e USE_HUB_KERNELS=YES` and set `use_kernels: true` under `model_init`.
 
 ## Tag rule
 
@@ -143,7 +151,8 @@ Deployments should reference the digest printed by `scripts/build-image.sh` (als
 `scripts/image_smoke.py` runs inside the image and checks: the shell tools the
 platform wrapper uses (`setsid`, `find`, `head`); `refina doctor` for every
 engine; ROCm Torch, the GPU, the engine's framework imports and an importable
-CLI in every venv.
+CLI in every venv; and, in the trl venv, that a tiny model loads with Hub
+kernels off (`hub-kernels:trl`).
 
 ```bash
 docker run --rm --device /dev/kfd --device /dev/dri \

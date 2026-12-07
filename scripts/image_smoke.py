@@ -3,7 +3,8 @@
 
 Runs, in order: the shell tools the RC wrapper needs, ``refina doctor`` for every
 engine, then ROCm Torch, the GPU (unless ``--device cpu``), the engine's framework
-imports and an importable refina CLI in every venv. Each check prints
+imports and an importable refina CLI in every venv, and that Hub kernels are off
+in the trl venv. Each check prints
 ``IMAGE_SMOKE <name> exit=<n> seconds=<s>``; the last line is
 ``IMAGE_SMOKE result=PASS`` or ``IMAGE_SMOKE result=FAIL``.
 
@@ -40,6 +41,25 @@ FRAMEWORK_IMPORTS = {
     "easydistill": ("from easydistill.cli.main import _JOB_DISPATCH",),
 }
 
+# The trl venv has `kernels` installed, so transformers would fetch Hub kernels on the
+# first model.train() unless they are off.
+HUB_KERNELS_CODE = "\n".join(
+    [
+        "import os, tempfile",
+        "from transformers import AutoModelForCausalLM, Qwen3Config",
+        "from refina.engines.trl_sft import _model_init_kwargs",
+        "assert os.environ.get('USE_HUB_KERNELS') == 'NO', os.environ.get('USE_HUB_KERNELS')",
+        "config = Qwen3Config(vocab_size=64, hidden_size=16, intermediate_size=32,"
+        " num_hidden_layers=1, num_attention_heads=2, num_key_value_heads=1, head_dim=8)",
+        "with tempfile.TemporaryDirectory() as path:",
+        "    AutoModelForCausalLM.from_config(config).save_pretrained(path)",
+        "    for kwargs in ({}, _model_init_kwargs({})):",
+        "        model = AutoModelForCausalLM.from_pretrained(path, **kwargs)",
+        "        assert model.use_kernels is False, kwargs",
+        "print('trl hub kernels off')",
+    ]
+)
+
 
 def _torch_code(venv: str, device: str) -> str:
     lines = ["import torch", "import refina.cli", *FRAMEWORK_IMPORTS.get(venv, ())]
@@ -71,6 +91,8 @@ def build_checks(device: str, envs_root: Path) -> list[Check]:
     for venv in VENVS:
         python = envs_root / venv / "bin" / "python"
         checks.append(Check(f"torch:{venv}", [str(python), "-c", _torch_code(venv, device)]))
+    trl_python = envs_root / "trl" / "bin" / "python"
+    checks.append(Check("hub-kernels:trl", [str(trl_python), "-c", HUB_KERNELS_CODE]))
     return checks
 
 

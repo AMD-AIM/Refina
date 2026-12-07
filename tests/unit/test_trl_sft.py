@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from refina.engines.trl_sft import (
     LORA_DEFAULTS,
     MetricsWriter,
+    _model_init_kwargs,
     sft_config_kwargs,
 )
 from refina.signals import Cancellation
@@ -166,6 +168,34 @@ def tiny_model(tmp_path: Path) -> Path:
     AutoModelForCausalLM.from_config(config).save_pretrained(target)
     tokenizer.save_pretrained(target)
     return target
+
+
+def test_model_init_kwargs_disables_hub_kernels_by_default(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)  # must not need torch
+    source: dict = {}
+    assert _model_init_kwargs(source)["use_kernels"] is False
+    assert _model_init_kwargs({"use_kernels": None})["use_kernels"] is False
+    assert source == {}
+
+
+def test_model_init_kwargs_keeps_explicit_use_kernels():
+    assert _model_init_kwargs({"use_kernels": True})["use_kernels"] is True
+    assert _model_init_kwargs({"use_kernels": False})["use_kernels"] is False
+
+
+def test_model_init_kwargs_converts_dtype_string():
+    torch = pytest.importorskip("torch")
+    kwargs = _model_init_kwargs({"torch_dtype": "float32", "trust_remote_code": True})
+    assert kwargs == {"dtype": torch.float32, "trust_remote_code": True, "use_kernels": False}
+    assert _model_init_kwargs({"dtype": "auto"})["dtype"] == "auto"
+
+
+def test_tiny_model_loads_without_hub_kernels(tiny_model, monkeypatch):
+    from transformers import AutoModelForCausalLM
+
+    monkeypatch.delenv("USE_HUB_KERNELS", raising=False)
+    model = AutoModelForCausalLM.from_pretrained(str(tiny_model), **_model_init_kwargs({}))
+    assert model.use_kernels is False
 
 
 def _sft_file(tmp_path: Path) -> Path:
