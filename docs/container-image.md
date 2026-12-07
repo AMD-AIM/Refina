@@ -151,7 +151,8 @@ Deployments should reference the digest printed by `scripts/build-image.sh` (als
 `scripts/image_smoke.py` runs inside the image and checks: the shell tools the
 platform wrapper uses (`setsid`, `find`, `head`); `refina doctor` for every
 engine; ROCm Torch, the GPU, the engine's framework imports and an importable
-CLI in every venv.
+CLI in every venv; and, in the trl venv, that a tiny model loads with Hub
+kernels off (`hub-kernels:trl`).
 
 ```bash
 docker run --rm --device /dev/kfd --device /dev/dri \

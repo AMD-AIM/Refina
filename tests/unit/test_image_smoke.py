@@ -37,6 +37,7 @@ def test_build_checks_uses_the_required_values(smoke, tmp_path):
         "torch:swift",
         "torch:trl",
         "torch:easydistill",
+        "hub-kernels:trl",
     ]
     doctor = ["refina", "doctor"]
     for engine in ENGINES:
@@ -51,6 +52,18 @@ def test_build_checks_uses_the_required_values(smoke, tmp_path):
     for name in (f"torch:{venv}" for venv in ("core", *ENGINES)):
         assert "import refina.cli" in by_name[name].argv[-1]
     assert by_name["torch:trl"].argv[0] == str(tmp_path / "trl" / "bin" / "python")
+
+
+def test_hub_kernels_check_loads_a_tiny_model_in_the_trl_venv(smoke, tmp_path):
+    for device in ("0", "cpu"):
+        by_name, _ = _checks(smoke, tmp_path, device=device)
+        check = by_name["hub-kernels:trl"]
+        assert check.argv[0] == str(tmp_path / "trl" / "bin" / "python")
+        code = check.argv[-1]
+        assert "from refina.engines.trl_sft import _model_init_kwargs" in code
+        assert "os.environ.get('USE_HUB_KERNELS') == 'NO'" in code
+        assert "model.use_kernels is False" in code
+        compile(code, "hub-kernels:trl", "exec")
 
 
 def test_cpu_checks_do_not_require_a_gpu(smoke, tmp_path):
