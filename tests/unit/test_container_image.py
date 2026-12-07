@@ -59,6 +59,17 @@ def test_dockerfile_runtime_contract(dockerfile):
         assert text in dockerfile
 
 
+def test_dockerfile_disables_hub_kernels(dockerfile):
+    lines = dockerfile.splitlines()
+    env_start = lines.index(next(line for line in lines if line.startswith("ENV ")))
+    env_block = []
+    for line in lines[env_start:]:
+        env_block.append(line)
+        if not line.rstrip().endswith("\\"):
+            break
+    assert any(line.strip().startswith("USE_HUB_KERNELS=NO") for line in env_block)
+
+
 def test_per_commit_args_come_after_every_run(dockerfile):
     lines = dockerfile.splitlines()
     last_run = max(i for i, line in enumerate(lines) if line.startswith("RUN "))

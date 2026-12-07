@@ -14,6 +14,7 @@ ENV REFINA_ENVS_ROOT=/opt/refina/.venvs \
     PATH=/opt/refina/.venvs/core/bin:${PATH} \
     HF_ENDPOINT=https://hf-mirror.com \
     HF_HUB_DISABLE_XET=1 \
+    USE_HUB_KERNELS=NO \
     PYTHONUNBUFFERED=1
 # These change on every commit; declared before a RUN they would invalidate its cache.
 ARG VCS_REF=unknown
