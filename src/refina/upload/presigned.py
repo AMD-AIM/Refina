@@ -130,6 +130,7 @@ class _LogShipper(logging.Handler):
         self._lines: deque[str] = deque()
         self._bytes = 0
         self._seq = 0
+        self._last_post = float("-inf")
         self._busy = self._flushing = self._closed = self._failing = False
         threading.Thread(target=self._run, name="refina-logs", daemon=True).start()
 
@@ -189,12 +190,19 @@ class _LogShipper(logging.Handler):
                     lambda: self._closed or self._full() or (self._flushing and self._lines),
                     LOG_INTERVAL,
                 )
+                # Full batches wait too, so steady logging stays under the service's /logs limit.
+                gap = self._last_post + LOG_INTERVAL - time.monotonic()
+                if gap > 0:
+                    self._cond.wait_for(
+                        lambda: self._closed or (self._flushing and self._lines), gap
+                    )
                 if self._closed:
                     return
                 batch = self._take()
                 if not batch:
                     continue
                 self._busy = True
+                self._last_post = time.monotonic()
             # Above the last seq even after a restart, which starts counting again.
             self._seq = max(self._seq + 1, int(self._wall()))
             outcome = self._post({"seq": self._seq, "lines": batch})

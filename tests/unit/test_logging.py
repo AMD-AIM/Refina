@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import time
 
 import pytest
 
 from refina.cli import configure_logging
-from refina.upload.presigned import PresignedUploader
+from refina.upload.presigned import LOG_BATCH_LINES, PresignedUploader, _LogShipper
 from tests.fake_upload import FakeUploadServer
 
 
@@ -69,3 +70,22 @@ def test_log_shipper_masks_secrets_and_skips_its_own_warnings(tmp_path):
     assert "second ***" in lines[0]
     assert all(p["headers"]["Authorization"] == "Bearer tok-logs" for p in server.posts)
     assert not any(type(h).__name__ == "_LogShipper" for h in logging.getLogger("refina").handlers)
+
+
+def test_full_log_batches_still_wait_out_the_interval(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("refina.upload.presigned.LOG_INTERVAL", 0.3)
+    sent: list[float] = []
+
+    def post(body):
+        sent.append(time.monotonic())
+
+    shipper = _LogShipper(post)
+    try:
+        record = logging.LogRecord("refina.x", logging.INFO, __file__, 1, "line", None, None)
+        for _ in range(5 * LOG_BATCH_LINES):
+            shipper.emit(record)
+        time.sleep(1.0)
+    finally:
+        shipper.close()
+    assert 2 <= len(sent) <= 5
+    assert all(sent[i + 1] - sent[i] >= 0.29 for i in range(len(sent) - 1))

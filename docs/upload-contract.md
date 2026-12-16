@@ -77,8 +77,8 @@ registered secrets masked and the query string of any URL replaced by `***`):
 {"seq": 1765870000, "lines": ["2026-12-16 17:40:01,123 INFO refina.teacher.generate: teacher: 200 new, 0 reused, 0 failed; ..."]}
 ```
 
-- A batch goes out when its oldest line has waited 2 seconds, or earlier once
-  200 lines or 64 KiB (UTF-8 bytes of the lines) are queued. A batch never holds
+- A batch goes out when its oldest line has waited 2 seconds, or once 200 lines
+  or 64 KiB (UTF-8 bytes of the lines) are queued. A batch never holds
   more than 200 lines or 64 KiB; lines are cut at 2000 characters.
 - `seq` is `max(previous seq + 1, current Unix time in seconds)`, so it keeps
   increasing when a restarted container starts over. The service drops a batch
@@ -87,9 +87,14 @@ registered secrets masked and the query string of any URL replaced by `***`):
   Trainer) are not included.
 - Before `completed` or `failed`, queued lines are sent first (up to 5 seconds).
   Up to 10 000 lines wait while the service is slow; the oldest go first.
-- Status and log requests share the service's per-run request limit. Batches
-  come at most every 2 seconds while lines keep arriving (30 a minute), progress
-  at most every 5 seconds (12 a minute).
+- Batches are at least 2 seconds apart, full ones included (at most 30 a
+  minute), which stays under the service's own `/logs` limit of 60 requests per
+  run per minute. Only the send before `completed` or `failed` skips the gap.
+- A batch that fails for any reason, `429` included, is dropped. It is not
+  retried and `Retry-After` is not waited for, so logs never hold up statuses,
+  uploads or the end of the run.
+- Progress statuses come at most every 5 seconds (12 a minute) and count against
+  the status limit, not the `/logs` one.
 
 Response: any `2xx`.
 
