@@ -18,6 +18,16 @@ BACKENDS: Final = ("none", "presigned")
 
 
 class Uploader(Protocol):
+    def start(self) -> None:
+        """Begin forwarding ``refina`` log lines to the service."""
+
+    def close(self) -> None: ...
+
+    def flush_logs(self, budget: float) -> None: ...
+
+    def progress(self, stage: str, progress: dict[str, Any], *, final: bool = False) -> None:
+        """Best effort, never blocks: rate limited unless ``final``, dropped on failure."""
+
     def status(
         self,
         state: str,
@@ -34,12 +44,25 @@ class Uploader(Protocol):
         *,
         budget: float | None = None,
         stop: Callable[[], bool] | None = None,
+        on_file: Callable[[dict[str, int]], None] | None = None,
     ) -> None: ...
 
     def complete(self, paths: list[str], *, budget: float | None = None) -> None: ...
 
 
 class NoneUploader:
+    def start(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def flush_logs(self, budget: float) -> None:
+        return None
+
+    def progress(self, stage: str, progress: dict[str, Any], *, final: bool = False) -> None:
+        return None
+
     def status(
         self,
         state: str,
@@ -57,6 +80,7 @@ class NoneUploader:
         *,
         budget: float | None = None,
         stop: Callable[[], bool] | None = None,
+        on_file: Callable[[dict[str, int]], None] | None = None,
     ) -> None:
         return None
 

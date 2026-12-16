@@ -14,6 +14,7 @@ from .config import Resolved
 from .dataset import ResolvedDataset
 from .errors import ConfigError
 from .signals import Cancellation
+from .upload import NoneUploader, Uploader
 from .utils import ensure_dir
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ class RunContext:
     model_cache_dir: Path
     cancellation: Cancellation
     datasets: dict[str, ResolvedDataset] = field(default_factory=dict)
+    uploader: Uploader = field(default_factory=NoneUploader)
 
     @property
     def output_dir(self) -> Path:

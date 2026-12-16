@@ -102,7 +102,7 @@ def generate(
     workers: int = 2,
     max_failed_ratio: float = 0.1,
     cancellation: Cancellation | None = None,
-    on_progress: Callable[[int, int], None] | None = None,
+    on_progress: Callable[[int, int, int], None] | None = None,
     progress_every: int = 10,
 ) -> GenerationSummary:
     started = time.monotonic()
@@ -161,7 +161,7 @@ def generate(
 
     def report() -> None:
         if on_progress is not None:
-            on_progress(reused + completed, total)
+            on_progress(reused + completed, total, len(failures))
 
     requests = 0
     cancelled = False
