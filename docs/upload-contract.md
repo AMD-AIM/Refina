@@ -54,7 +54,7 @@ Response: any `2xx`; the body is ignored.
 
 | stage | `progress` | when |
 |---|---|---|
-| `downloading` | `{"rows": 200}` | once, after the datasets are local and before the first `generating` status. `rows` counts the distinct prompts that go to the teacher (after `--dataset-max-samples`), so it equals `total` below |
+| `downloading` | `{"rows": 200}`, then `{"rows": 200, "model_source": "harbor", "model_tag": "Qwen--Qwen2.5-0.5B-Instruct--7ae557604adf", "model_digest": "sha256:…", "model_seconds": 4.2}` | at most twice, before the first `generating` status: once after the datasets are local, and again after an `hf://` or `ms://` student is local. `rows` counts the distinct prompts that go to the teacher (after `--dataset-max-samples`), so it equals `total` below. `model_source` is `harbor`, `hf`, `modelscope` or `cache` (an earlier run downloaded it); `model_tag` and `model_digest` (the manifest) come only with `harbor`; `model_seconds` is the download time. A local student path, or an engine that sends no first status, sends no second one |
 | `generating` | `{"done": 120, "total": 200, "generate_failed": 1}` | as teacher answers come in. `done` counts answered and failed prompts (reused answers included), `generate_failed` the failed ones |
 | `uploading` | `{"done": 3, "total": 9, "bytes_done": 40500000, "bytes_total": 40522168}` | after each uploaded file of the final upload (`total` files, `bytes_total` their sizes) |
 
@@ -135,6 +135,7 @@ Response: any `2xx`.
 |---|---|
 | run starts | `logs` batches begin and continue until the run ends |
 | datasets are local | `status` `running`, stage `downloading`, `progress.rows` |
+| an `hf://` or `ms://` student is local | `status` `running`, stage `downloading`, `progress.rows` plus `model_source`, `model_seconds` (and `model_tag`, `model_digest` from Harbor) |
 | generation starts | `status` `running` (stage `generating`) |
 | teacher answers come in | `status` `running`, stage `generating`, `progress` (at most every 5 s, the last one always) |
 | every `upload.metrics_every` training steps | `status` `running` with `progress` and `metrics` |

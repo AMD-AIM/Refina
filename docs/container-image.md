@@ -91,6 +91,15 @@ sets `USE_HUB_KERNELS=NO`. The variable wins over `use_kernels: true` under
 `model_init`; to try Hub kernels, start the container with
 `-e USE_HUB_KERNELS=YES` and set `use_kernels: true` under `model_init`.
 
+Two more variables are read at run time but not set in the image; the
+deployment sets them. With both set, `hf://` models are asked of that OCI
+registry before `HF_ENDPOINT` (see [model-artifacts.md](model-artifacts.md)):
+
+| variable | meaning |
+|---|---|
+| `REFINA_MODELS_HARBOR` | registry base URL; unset or `0` turns the lookup off |
+| `REFINA_MODELS_HARBOR_REPO` | repository holding the model artifacts; unset turns the lookup off |
+
 ## Tag rule
 
 ```text

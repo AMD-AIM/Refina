@@ -10,9 +10,10 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from . import harbor
 from .catalog import model_error_hint
 from .errors import ModelFetchError
 from .utils import atomic_write_json, ensure_dir
@@ -44,6 +45,13 @@ class ModelSpec:
         return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
+def _hf_repo_id(spec: ModelSpec) -> str:
+    repo_id = spec.uri[len("hf://") :].strip("/")
+    if not repo_id:
+        raise ModelFetchError(f"malformed Hugging Face model URI: {spec.uri}")
+    return repo_id
+
+
 def _fetch_huggingface(spec: ModelSpec, staging: Path) -> Path:
     try:
         from huggingface_hub import snapshot_download
@@ -52,9 +60,7 @@ def _fetch_huggingface(spec: ModelSpec, staging: Path) -> Path:
             "hf:// models need huggingface_hub; install the refina hub dependencies"
         ) from exc
 
-    repo_id = spec.uri[len("hf://") :].strip("/")
-    if not repo_id:
-        raise ModelFetchError(f"malformed Hugging Face model URI: {spec.uri}")
+    repo_id = _hf_repo_id(spec)
     logger.info(
         "downloading Hugging Face model %s revision=%s", repo_id, spec.revision or "default"
     )
@@ -96,7 +102,9 @@ def _fetch_modelscope(spec: ModelSpec, staging: Path) -> Path:
         raise ModelFetchError(f"failed to fetch model {spec.uri}: {exc}") from exc
 
 
-def _commit_download(spec: ModelSpec, staging: Path, payload: Path, cache_dir: Path) -> Path:
+def _commit_download(
+    spec: ModelSpec, staging: Path, payload: Path, cache_dir: Path, source: dict[str, Any]
+) -> Path:
     payload_dir = cache_dir / spec.cache_key()
     if payload == staging:
         relative = Path()
@@ -120,13 +128,19 @@ def _commit_download(spec: ModelSpec, staging: Path, payload: Path, cache_dir: P
             "revision": spec.revision,
             "path": str(final),
             "cached_at": time.time(),
+            **source,
         },
     )
     return final
 
 
-def resolve_model(spec: ModelSpec, cache_dir: Path) -> Path:
-    """Return a local model directory, downloading explicit Hub URIs once."""
+def resolve_model(spec: ModelSpec, cache_dir: Path, report: dict[str, Any] | None = None) -> Path:
+    """Return a local model directory, downloading explicit Hub URIs once.
+
+    ``report`` receives ``model_source`` (harbor, hf, modelscope or cache) and
+    ``model_seconds`` for Hub URIs, plus ``model_tag``/``model_digest`` from Harbor.
+    """
+    report = {} if report is None else report
     if spec.is_local:
         raw = spec.uri[len("file://") :] if spec.uri.startswith("file://") else spec.uri
         path = Path(raw).expanduser()
@@ -149,34 +163,46 @@ def resolve_model(spec: ModelSpec, cache_dir: Path) -> Path:
             cached = None
         if cached is not None and cached.exists():
             logger.info("model %s -> cache hit %s", spec.uri, cached)
+            report.update(model_source="cache", model_seconds=0.0)
             return cached
         marker.unlink(missing_ok=True)
 
+    started = time.monotonic()
     staging = cache_dir / f"{spec.cache_key()}.tmp-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
     ensure_dir(staging)
     try:
-        payload = (
-            _fetch_huggingface(spec, staging)
-            if spec.scheme == "hf"
-            else _fetch_modelscope(spec, staging)
-        )
+        source: dict[str, Any]
+        hit = None
+        if spec.scheme == "hf":
+            hit = harbor.pull(_hf_repo_id(spec), spec.revision, staging)
+        if hit is not None:
+            payload = staging
+            source = {"model_source": "harbor", "model_tag": hit.tag, "model_digest": hit.digest}
+        elif spec.scheme == "hf":
+            payload = _fetch_huggingface(spec, staging)
+            source = {"model_source": "hf"}
+        else:
+            payload = _fetch_modelscope(spec, staging)
+            source = {"model_source": "modelscope"}
         if not payload.exists():
             raise ModelFetchError(f"model fetch produced no files for {spec.uri}")
-        final = _commit_download(spec, staging, payload, cache_dir)
+        final = _commit_download(spec, staging, payload, cache_dir, source)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    report.update(source, model_seconds=round(time.monotonic() - started, 1))
     logger.info("model %s -> downloaded %s", spec.uri, final)
     return final
 
 
-def resolve_model_params(ctx: RunContext) -> None:
-    """Replace model URI parameters with local paths in a RunContext."""
+def resolve_model_params(ctx: RunContext) -> dict[str, Any]:
+    """Replace model URI parameters with local paths; return where the student came from."""
     engine = ctx.engine
     names = ("student", "teacher") if engine == "trl" else ("student",)
+    student: dict[str, Any] = {}
     if engine not in {"swift", "trl", "easydistill-swift", "distill"}:
-        return
+        return student
     params = ctx.params
     revision = params.get("model_revision")
     cache_dir = ctx.model_cache_dir
@@ -184,5 +210,10 @@ def resolve_model_params(ctx: RunContext) -> None:
         value = params.get(name)
         if value:
             params.values[name] = str(
-                resolve_model(ModelSpec(uri=str(value), revision=revision), cache_dir)
+                resolve_model(
+                    ModelSpec(uri=str(value), revision=revision),
+                    cache_dir,
+                    report=student if name == "student" else None,
+                )
             )
+    return student
