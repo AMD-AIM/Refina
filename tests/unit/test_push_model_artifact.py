@@ -81,9 +81,10 @@ def creds(fake_registry, tmp_path, monkeypatch):
     return auth
 
 
-def run(script, fake_registry, tmp_path, *extra):
+def run(script, fake_registry, tmp_path, *extra, insecure=True):
     registry = ["--registry", fake_registry.base_url, "--repo", fake_registry.repo]
-    return script.main([MODEL, *registry, "--workdir", str(tmp_path / "w"), *extra])
+    flags = ["--insecure"] if insecure else []
+    return script.main([MODEL, *registry, *flags, "--workdir", str(tmp_path / "w"), *extra])
 
 
 def writes(fake_registry) -> list[dict]:
@@ -107,6 +108,13 @@ def test_dry_run_prints_the_manifest_and_touches_no_registry(
     assert manifest["annotations"][harbor.ANN_SOURCE] == "hf"
     assert manifest["config"] == harbor.EMPTY_CONFIG
     assert not (tmp_path / "w" / TAG).exists()
+
+
+def test_plain_http_registry_needs_insecure(script, hub, fake_registry, creds, tmp_path, capsys):
+    assert run(script, fake_registry, tmp_path, insecure=False) == 1
+    assert fake_registry.requests == []
+    assert "--insecure" in capsys.readouterr().err
+    assert run(script, fake_registry, tmp_path, "--dry-run", insecure=False) == 0
 
 
 def test_lfs_file_that_differs_from_the_hub_is_not_pushed(

@@ -2,7 +2,8 @@
 
 Pull: ``/service/token`` and ``GET`` manifests and blobs, all behind a bearer token.
 Push: monolithic blob uploads (``POST`` then ``PUT ?digest=``) and ``PUT`` manifests.
-``corrupt`` and ``cut`` name blob digests served wrong or cut off halfway.
+``corrupt``, ``cut`` and ``drip`` name blob digests served wrong, cut off halfway or
+a byte at a time; ``revoke_after`` expires the token partway through a pull.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -67,6 +69,14 @@ class FakeRegistry:
         # Blob digest -> URL answered with a 307, like Harbor in front of object storage.
         self.redirect: dict[str, str] = {}
         self.token_reply: tuple[int, bytes] | None = None
+        # After this many blob GETs the token handed out so far stops working.
+        self.revoke_after: int | None = None
+        # Revoke again on every later try, so even a fresh token is refused.
+        self.revoke_repeat = False
+        self.token = TOKEN
+        self.blob_gets = 0
+        # Blob digests sent a byte at a time, like a stalling proxy.
+        self.drip: set[str] = set()
         # Like Harbor's push endpoint: GETs of manifests and blobs are denied.
         self.push_only = False
         self._uploads: dict[str, bytes] = {}
@@ -120,7 +130,7 @@ class FakeRegistry:
                     # Harbor's CSRF check fires on writes that carry its session cookie.
                     self._send(403, b'{"errors":[{"code":"FORBIDDEN"}]}')
                     return False
-                if self.headers.get("Authorization") == f"Bearer {TOKEN}":
+                if self.headers.get("Authorization") == f"Bearer {registry.token}":
                     return True
                 self._send(401, b'{"errors":[{"code":"UNAUTHORIZED"}]}')
                 return False
@@ -144,15 +154,22 @@ class FakeRegistry:
                     else:
                         # Harbor hands out a session cookie here.
                         cookie = {"Set-Cookie": "sid=s; Path=/"}
-                        self._send(200, json.dumps({"token": TOKEN}).encode(), cookie)
-                    return
-                if not self._authorized():
+                        body = json.dumps({"token": registry.token}).encode()
+                        self._send(200, body, cookie)
                     return
                 prefix = f"/v2/{registry.repo}/"
+                kind, _, ref = path[len(prefix) :].partition("/")
+                if kind == "blobs" and registry.blob_gets == registry.revoke_after:
+                    registry.token += "-renewed"
+                    if not registry.revoke_repeat:
+                        registry.revoke_after = None
+                if not self._authorized():
+                    return
                 if not path.startswith(prefix):
                     self._send(404)
                     return
-                kind, _, ref = path[len(prefix) :].partition("/")
+                if kind == "blobs" and not head:
+                    registry.blob_gets += 1
                 if kind == "tags" and ref == "list":
                     if not registry.manifests:
                         self._send(404, b'{"errors":[{"code":"NOT_FOUND"}]}')
@@ -172,6 +189,19 @@ class FakeRegistry:
                     data = registry.blobs[ref]
                     if ref in registry.corrupt and not head:
                         data = bytes([data[0] ^ 1]) + data[1:]
+                    if ref in registry.drip and not head:
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        try:
+                            for byte in data:
+                                self.wfile.write(bytes([byte]))
+                                self.wfile.flush()
+                                time.sleep(0.05)
+                        except OSError:
+                            pass
+                        self.close_connection = True
+                        return
                     if ref in registry.cut and not head:
                         self.send_response(200)
                         self.send_header("Content-Length", str(len(data)))

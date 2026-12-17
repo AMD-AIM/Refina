@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -42,6 +43,10 @@ ANN_REVISION = "com.amd.refina.model.revision"
 ANN_SOURCE = "com.amd.refina.model.source"
 TIMEOUT = (3, 60)
 CHUNK = 1 << 20
+# A pull gets BUDGET_BASE seconds plus its size at MIN_RATE (bytes/s), several
+# times a slow Hub mirror's speed; past that the blob being read is cut off.
+BUDGET_BASE = 120.0
+MIN_RATE = 1_000_000
 
 _COMMIT = re.compile(r"[0-9a-f]{12,40}")
 _FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -175,21 +180,87 @@ def check_manifest(manifest: Any, repo_id: str, revision: str | None) -> list[tu
     return layers
 
 
+class _TokenExpired(Exception):
+    """The registry (not a redirect target) answered a blob GET with 401: the token ran out."""
+
+
+class _Deadline:
+    """Cuts the blob being read once the whole pull has run past its time budget.
+
+    The per-read timeout alone never fires on a proxy that drips a byte at a time.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.expired = False
+        self._reply: requests.Response | None = None
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, reply: requests.Response | None) -> None:
+        with self._lock:
+            self._reply = reply
+            if self.expired and reply is not None:
+                _cut(reply)
+
+    def check(self) -> None:
+        if self.expired:
+            raise HarborError(f"pull ran past its {self.seconds:.0f} s budget")
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            if self._reply is not None:
+                _cut(self._reply)
+
+
+def _cut(reply: requests.Response) -> None:
+    # urllib3 >= 2.3 shutdown() wakes a read blocked in another thread; close() may not.
+    try:
+        getattr(reply.raw, "shutdown", reply.close)()
+    except Exception:  # noqa: BLE001 - the reader fails either way
+        pass
+
+
 def _download(
-    s: requests.Session, url: str, auth: dict[str, str], target: Path, digest: str, size: int
+    s: requests.Session,
+    url: str,
+    auth: dict[str, str],
+    target: Path,
+    digest: str,
+    size: int,
+    deadline: _Deadline,
 ) -> None:
+    deadline.check()
     target.parent.mkdir(parents=True, exist_ok=True)
     hasher, written = hashlib.sha256(), 0
-    with s.get(url, headers=auth, stream=True, timeout=TIMEOUT) as reply:
-        if reply.status_code != 200:
-            raise HarborError(f"blob {digest} HTTP {reply.status_code}")
-        with target.open("wb") as handle:
-            for chunk in reply.iter_content(CHUNK):
-                written += len(chunk)
-                if written > size:
-                    raise HarborError(f"{target.name}: more than the {size} bytes in the manifest")
-                hasher.update(chunk)
-                handle.write(chunk)
+    try:
+        with s.get(url, headers=auth, stream=True, timeout=TIMEOUT) as reply:
+            if reply.status_code == 401 and not reply.history:
+                raise _TokenExpired(digest)
+            if reply.status_code != 200:
+                raise HarborError(f"blob {digest} HTTP {reply.status_code}")
+            deadline.watch(reply)
+            with target.open("wb") as handle:
+                for chunk in reply.iter_content(CHUNK):
+                    written += len(chunk)
+                    if written > size:
+                        raise HarborError(
+                            f"{target.name}: more than the {size} bytes in the manifest"
+                        )
+                    hasher.update(chunk)
+                    handle.write(chunk)
+    except Exception:
+        deadline.check()
+        raise
+    finally:
+        deadline.watch(None)
+    deadline.check()
     if written != size or f"sha256:{hasher.hexdigest()}" != digest:
         raise HarborError(f"{target.name}: got {written} bytes sha256:{hasher.hexdigest()}")
 
@@ -217,6 +288,7 @@ def pull(
     started = time.monotonic()
     s = session()
     stage = "token"
+    deadline = None
     try:
         auth = {"Authorization": "Bearer " + pull_token(s, base, repo)}
         stage = "manifest"
@@ -236,9 +308,18 @@ def pull(
         manifest = json.loads(reply.content)
         layers = check_manifest(manifest, repo_id, revision)
         logger.info("harbor hit %s:%s <- %s, pulling %d files", repo, tag, digest, len(layers))
+        deadline = _Deadline(BUDGET_BASE + sum(size for _, size, _ in layers) / MIN_RATE)
         for layer_digest, size, path in layers:
             url = f"{base}/v2/{repo}/blobs/{layer_digest}"
-            _download(s, url, auth, staging / path, layer_digest, size)
+            try:
+                _download(s, url, auth, staging / path, layer_digest, size, deadline)
+            except _TokenExpired:
+                # Retried once per blob with a fresh token; a second 401 is an error.
+                auth = {"Authorization": "Bearer " + pull_token(s, base, repo)}
+                try:
+                    _download(s, url, auth, staging / path, layer_digest, size, deadline)
+                except _TokenExpired:
+                    raise HarborError(f"blob {layer_digest} HTTP 401 with a fresh token") from None
     except (_Unreachable, requests.ConnectionError, requests.Timeout, *_BAD_ADDRESS) as exc:
         _clear(staging)
         if stage == "blobs":
@@ -256,6 +337,8 @@ def pull(
         logger.warning("harbor error %s (%s), falling back", tag, redact.scrub(str(exc)))
         return None
     finally:
+        if deadline is not None:
+            deadline.cancel()
         s.close()
     hit = Hit(
         tag=tag,

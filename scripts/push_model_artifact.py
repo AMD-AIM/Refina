@@ -8,7 +8,7 @@ overwritten. ``org--name--default`` moves only with ``--default``. Credentials c
 from the docker config (``auths[<registry host>]``) and are never printed.
 
     python scripts/push_model_artifact.py Qwen/Qwen2.5-0.5B-Instruct \
-        --registry http://registry.example:5000 --repo team/models --default --verify
+        --registry https://registry.example --repo team/models --default --verify
 """
 
 from __future__ import annotations
@@ -277,6 +277,11 @@ def push(args: argparse.Namespace) -> int:
 
     registry = None
     if not args.dry_run:
+        if urlparse(args.registry).scheme != "https" and not args.insecure:
+            raise PushError(
+                f"{args.registry} is not https and the credentials would go in cleartext; "
+                "pass --insecure to push anyway"
+            )
         registry = Registry(args.registry, args.repo, docker_credentials(args.registry))
         if registry.has_tag(tag):
             raise PushError(f"{args.repo}:{tag} already exists; not overwriting")
@@ -324,6 +329,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pull-registry",
         help="registry --verify pulls from anonymously (default: --registry)",
+    )
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="allow a plain-http --registry (the push credentials go in cleartext)",
     )
     parser.add_argument("--default", action="store_true", help="also move org--name--default")
     parser.add_argument("--dry-run", action="store_true", help="download and print the manifest")

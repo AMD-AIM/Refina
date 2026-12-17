@@ -6,6 +6,7 @@ import json
 import logging
 import socket
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -361,9 +362,48 @@ def test_blob_longer_than_its_manifest_size_stops_early(tmp_path):
             return Reply()
 
     target = tmp_path / "f"
+    deadline = harbor._Deadline(60)
     with pytest.raises(harbor.HarborError):
-        harbor._download(Session(), "u", {}, target, "sha256:" + "0" * 64, 2)
+        harbor._download(Session(), "u", {}, target, "sha256:" + "0" * 64, 2, deadline)
+    deadline.cancel()
     assert target.stat().st_size <= 3
+
+
+def test_token_that_expires_mid_pull_is_renewed_once(fake_registry, hub, tmp_path):
+    publish(fake_registry)
+    fake_registry.revoke_after = 1
+    result = resolve_model(ModelSpec(f"hf://{REPO_ID}", revision=COMMIT), tmp_path / "m")
+    assert tree(result) == FILES
+    assert hub == []
+    assert fake_registry.paths().count("/service/token") == 2
+
+
+def test_fresh_token_still_refused_falls_back(fake_registry, hub, tmp_path, caplog):
+    publish(fake_registry)
+    fake_registry.revoke_after = 1
+    fake_registry.revoke_repeat = True
+    cache = tmp_path / "m"
+    with caplog.at_level(logging.INFO, logger="refina"):
+        result = resolve_model(ModelSpec(f"hf://{REPO_ID}", revision=COMMIT), cache)
+    assert tree(result) == {"from-hub.json": b"{}"}
+    assert leftovers(cache) == []
+    assert fake_registry.paths().count("/service/token") == 2
+    assert "HTTP 401 with a fresh token" in caplog.text
+    assert harbor._unreachable == set()
+
+
+def test_stalled_blob_is_cut_at_the_pull_budget(fake_registry, hub, tmp_path, monkeypatch, caplog):
+    publish(fake_registry)
+    fake_registry.drip.add(model_manifest(FILES, REPO_ID)[0]["layers"][1]["digest"])
+    monkeypatch.setattr(harbor, "BUDGET_BASE", 0.5)
+    cache = tmp_path / "m"
+    started = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="refina"):
+        result = resolve_model(ModelSpec(f"hf://{REPO_ID}", revision=COMMIT), cache)
+    assert time.monotonic() - started < 10
+    assert tree(result) == {"from-hub.json": b"{}"}
+    assert leftovers(cache) == []
+    assert "pull ran past its 1 s budget" in caplog.text
 
 
 def test_token_reply_that_is_not_a_registry_counts_as_unreachable(fake_registry, hub, tmp_path):
