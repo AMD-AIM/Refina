@@ -48,6 +48,13 @@ def test_upload_contract_lists_endpoints():
         "/runs/{run_id}/status",
         "/runs/{run_id}/uploads",
         "/runs/{run_id}/uploads/complete",
+        "/runs/{run_id}/logs",
     ):
         assert endpoint in doc
     assert "412" in doc
+
+
+def test_upload_contract_names_the_progress_fields():
+    doc = read("docs/upload-contract.md")
+    for field in ('"rows"', '"generate_failed"', '"bytes_done"', '"bytes_total"', '"seq"'):
+        assert field in doc

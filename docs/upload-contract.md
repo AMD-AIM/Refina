@@ -13,6 +13,10 @@ What a `refina distill` container sends to the run service when
   errors back off `min(1 * 2**(n-1), 30)` seconds. `429`, `5xx` and network
   errors together get at most 5 attempts per request.
 - `running` statuses are best effort: each gets 10 seconds, then the run goes on.
+- Stage progress statuses and log batches are sent from background threads with
+  one attempt each (5 second timeout). A failure, `429` or `5xx` drops that
+  update or batch: no retry, no wait for `Retry-After`, and generation, training
+  and uploads never wait on them. A cancellation does not wait for them either.
 - Logs and error messages show relative paths and status codes only. Signed URLs
   and the token are never logged.
 - Status and uploads may be sent more than once; the last one wins.
@@ -43,6 +47,56 @@ carry the full `results.json` as `results`:
 ```
 
 Response: any `2xx`; the body is ignored.
+
+### Stage progress
+
+`running` statuses outside training carry a `progress` object for their stage:
+
+| stage | `progress` | when |
+|---|---|---|
+| `downloading` | `{"rows": 200}` | once, after the datasets are local and before the first `generating` status. `rows` counts the distinct prompts that go to the teacher (after `--dataset-max-samples`), so it equals `total` below |
+| `generating` | `{"done": 120, "total": 200, "generate_failed": 1}` | as teacher answers come in. `done` counts answered and failed prompts (reused answers included), `generate_failed` the failed ones |
+| `uploading` | `{"done": 3, "total": 9, "bytes_done": 40500000, "bytes_total": 40522168}` | after each uploaded file of the final upload (`total` files, `bytes_total` their sizes) |
+
+```json
+{"state": "running", "stage": "generating",
+ "progress": {"done": 120, "total": 200, "generate_failed": 1}}
+```
+
+A progress status goes out only when at least 5 seconds have passed since the
+last status of any kind, except a stage's last one (`done == total`), which is
+always sent. If the service is slow, a newer update replaces one still waiting.
+The `completed` status follows the last `uploading` progress.
+
+## `POST {url}/runs/{run_id}/logs`
+
+Every line the `refina` logger prints (the same lines as `train.log`, with
+registered secrets masked and the query string of any URL replaced by `***`):
+
+```json
+{"seq": 1765870000, "lines": ["2026-12-16 17:40:01,123 INFO refina.teacher.generate: teacher: 200 new, 0 reused, 0 failed; ..."]}
+```
+
+- A batch goes out when its oldest line has waited 2 seconds, or once 200 lines
+  or 64 KiB (UTF-8 bytes of the lines) are queued. A batch never holds
+  more than 200 lines or 64 KiB; lines are cut at 2000 characters.
+- `seq` is `max(previous seq + 1, current Unix time in seconds)`, so it keeps
+  increasing when a restarted container starts over. The service drops a batch
+  whose `seq` is not above the last one it stored.
+- Lines from frameworks that log on their own (for example the Hugging Face
+  Trainer) are not included.
+- Before `completed` or `failed`, queued lines are sent first (up to 5 seconds).
+  Up to 10 000 lines wait while the service is slow; the oldest go first.
+- Batches are at least 2 seconds apart, full ones included (at most 30 a
+  minute), which stays under the service's own `/logs` limit of 60 requests per
+  run per minute. Only the send before `completed` or `failed` skips the gap.
+- A batch that fails for any reason, `429` included, is dropped. It is not
+  retried and `Retry-After` is not waited for, so logs never hold up statuses,
+  uploads or the end of the run.
+- Progress statuses come at most every 5 seconds (12 a minute) and count against
+  the status limit, not the `/logs` one.
+
+Response: any `2xx`.
 
 ## `POST {url}/runs/{run_id}/uploads`
 
@@ -79,11 +133,14 @@ Response: any `2xx`.
 
 | moment | calls |
 |---|---|
-| run starts | `status` `running` (stage `generating`) |
+| run starts | `logs` batches begin and continue until the run ends |
+| datasets are local | `status` `running`, stage `downloading`, `progress.rows` |
+| generation starts | `status` `running` (stage `generating`) |
+| teacher answers come in | `status` `running`, stage `generating`, `progress` (at most every 5 s, the last one always) |
 | every `upload.metrics_every` training steps | `status` `running` with `progress` and `metrics` |
 | a checkpoint is saved and `upload.checkpoint_every > 0` divides its step | `uploads` + `PUT` for `checkpoints/checkpoint-N/` |
-| success | `uploads` + `PUT` for every file in `manifest.json` and `manifest.json` itself, then `status` `completed`, then `uploads/complete` |
-| failure | `uploads` + `PUT` for `results.json`, `train.log`, `config.resolved.yaml`, `manifest.json`, then `status` `failed` (best effort) |
+| success | `uploads` + `PUT` for every file in `manifest.json` and `manifest.json` itself, with a `status` `running` stage `uploading` `progress` after each file (at most every 5 s, the last one always), then the last `logs` batch, then `status` `completed`, then `uploads/complete` |
+| failure | `uploads` + `PUT` for `results.json`, `train.log`, `config.resolved.yaml`, `manifest.json`, then the last `logs` batch, then `status` `failed` (best effort) |
 | SIGTERM / Ctrl-C | within `upload.cancel_budget` seconds (default 4): `results.json` with `status: cancelled`, `uploads` + `PUT` for `results.json` and `train.log`, then `status` `cancelled`. This also holds while the final upload is running: no further files are started after the signal |
 
 `checkpoints/` is not listed in `manifest.json` and is only uploaded through

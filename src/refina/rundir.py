@@ -23,7 +23,7 @@ UNLISTED_DIRS: Final = ("checkpoints",)
 
 SECRET_KEY = re.compile(r"(api_key|token|secret|password)", re.IGNORECASE)
 
-_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 def default_runs_root(env: Mapping[str, str], *, workspace: Path = Path("/workspace")) -> Path:
@@ -95,7 +95,7 @@ def attach_log(run_dir: Path) -> logging.Handler:
     """Copy everything the ``refina`` logger prints into ``train.log``, secrets masked."""
     run_dir.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(run_dir / TRAIN_LOG, mode="a", encoding="utf-8")
-    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
     handler.addFilter(SecretFilter())
     logging.getLogger("refina").addHandler(handler)
     return handler

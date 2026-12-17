@@ -11,10 +11,12 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .. import params as P
 from ..context import RunContext
 from ..dataset import DatasetSpec
+from ..upload import NoneUploader, Uploader
 from . import registry
 
 
@@ -31,6 +33,14 @@ class Engine(abc.ABC):
 
     def precheck(self, ctx: RunContext) -> None:  # noqa: B027 - optional hook
         """Checks that must fail before anything is downloaded (keys, remote services)."""
+
+    def uploader(self, ctx: RunContext) -> Uploader:
+        """Where status, progress and logs go; built before :meth:`precheck`."""
+        return NoneUploader()
+
+    def download_progress(self, ctx: RunContext) -> dict[str, Any] | None:
+        """The ``downloading`` progress to report once the datasets are local."""
+        return None
 
     def dataset_specs(self, ctx: RunContext) -> dict[str, DatasetSpec]:
         """Declare which data locations must be resolved before :meth:`run`.

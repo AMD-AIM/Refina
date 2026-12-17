@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 SAMPLES_FILE = "samples.jsonl"
 # Seconds a best-effort "running" status may hold up generation or training.
 STATUS_BUDGET = 10.0
+# Seconds the last log lines may hold up the final status.
+LOG_FLUSH_BUDGET = 5.0
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "teacher": {
@@ -108,7 +110,6 @@ class DistillEngine(Engine):
             raise UsageError(
                 f"run directory {ctx.output} already exists; pass --resume or another --name"
             )
-        self.uploader(ctx)
         budget = float(ctx.section("teacher").get("probe_budget", 120))
         self.teacher_client(ctx).probe(budget=budget)
 
@@ -119,6 +120,12 @@ class DistillEngine(Engine):
             ctx.param("report_token"),
             ctx.run_id,
         )
+
+    def download_progress(self, ctx: RunContext) -> dict[str, Any]:
+        teacher = ctx.section("teacher")
+        model = str(teacher.get("model") or DEFAULT_MODEL)
+        prompts = self._prompts(ctx, teacher.get("system_prompt"))
+        return {"rows": len({request_key(model, messages) for messages in prompts})}
 
     def preflight(self, ctx: RunContext) -> None:
         lora = bool(ctx.section("lora").get("enabled", True))
@@ -146,7 +153,7 @@ class DistillEngine(Engine):
             "stages": {},
             "artifacts": [],
         }
-        uploader = self.uploader(ctx)
+        uploader = ctx.uploader
         upload = ctx.section("upload")
         cancel_budget = float(upload.get("cancel_budget", 4.0))
         reporter = start_cancel_reporter(
@@ -214,6 +221,13 @@ class DistillEngine(Engine):
         params = {
             k: teacher[k] for k in ("temperature", "max_tokens") if teacher.get(k) is not None
         }
+
+        def on_progress(done: int, total: int, failed: int) -> None:
+            if done % 10 == 0 or done == total:
+                events.progress("generating", done=done, total=total)
+            progress = {"done": done, "total": total, "generate_failed": failed}
+            uploader.progress("generating", progress, final=done == total)
+
         generation = generate(
             prompts,
             client,
@@ -222,7 +236,8 @@ class DistillEngine(Engine):
             workers=int(teacher.get("max_workers", 2)),
             max_failed_ratio=float(teacher.get("max_failed_ratio", 0.1)),
             cancellation=ctx.cancellation,
-            on_progress=lambda done, total: events.progress("generating", done=done, total=total),
+            on_progress=on_progress,
+            progress_every=1,
         )
         results["stages"]["generating"] = asdict(generation)
 
@@ -342,10 +357,16 @@ class DistillEngine(Engine):
         paths = [entry["path"] for entry in manifest["files"]] + [MANIFEST]
         events.progress("uploading", done=0, total=len(paths))
         try:
-            uploader.upload(run_dir, paths, stop=lambda: cancellation.requested)
+            uploader.upload(
+                run_dir,
+                paths,
+                stop=lambda: cancellation.requested,
+                on_file=lambda p: uploader.progress("uploading", p, final=p["done"] == p["total"]),
+            )
             if cancellation.requested:
                 raise CancelledError("cancelled while uploading")
             events.progress("uploading", done=len(paths), total=len(paths))
+            uploader.flush_logs(LOG_FLUSH_BUDGET)
             uploader.status("completed", {"results": results}, required=True)
             uploader.complete(paths)
         except UploadError as exc:
@@ -374,6 +395,8 @@ def _report_failure(
         uploader.upload(
             run_dir, [name for name in FAILURE_FILES if (run_dir / name).exists()], budget=budget
         )
+        if results["status"] != "cancelled":
+            uploader.flush_logs(min(LOG_FLUSH_BUDGET, budget))
         remaining = max(budget - (time.monotonic() - started), 0.5)
         uploader.status(results["status"], {"results": results}, budget=remaining)
     except Exception as exc:  # noqa: BLE001 - the run's own error is what matters

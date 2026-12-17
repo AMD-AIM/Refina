@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-_RUN = re.compile(r"^/runs/(?P<run>[^/]+)/(?P<action>status|uploads|uploads/complete)$")
+_RUN = re.compile(r"^/runs/(?P<run>[^/]+)/(?P<action>status|logs|uploads|uploads/complete)$")
 _PUT = re.compile(r"^/put/(?P<n>\d+)/(?P<path>.+)$")
 
 
@@ -31,13 +31,17 @@ class FakeUploadServer:
         self.puts: list[dict[str, Any]] = []
         self.completes: list[dict[str, Any]] = []
         self.posts: list[dict[str, Any]] = []
+        self.logs: list[dict[str, Any]] = []
+        self.signed_urls: list[str] = []
         self.fail_put_once: set[str] = set()
         self.fail_put_always: set[str] = set()
         self.expire_once: set[str] = set()
         self.status_responses: list[dict[str, Any]] = []
         self.fail_status: int | None = None
         self.fail_status_states: set[str] | None = None
+        self.fail_logs: dict[str, Any] | None = None
         self.delay = 0.0
+        self.logs_delay = 0.0
         self.on_put: Callable[[str], None] | None = None
         self._counter = 0
         self._lock = threading.Lock()
@@ -48,6 +52,16 @@ class FakeUploadServer:
 
     def states(self) -> list[str]:
         return [s["json"]["state"] for s in self.statuses]
+
+    def progress(self, stage: str) -> list[dict[str, Any]]:
+        return [
+            s["json"]["progress"]
+            for s in self.statuses
+            if s["json"].get("stage") == stage and "progress" in s["json"]
+        ]
+
+    def log_lines(self) -> list[str]:
+        return [line for batch in self.logs for line in batch["json"]["lines"]]
 
     def signed_paths(self) -> list[str]:
         return [entry["path"] for call in self.signs for entry in call["files"]]
@@ -113,7 +127,17 @@ class FakeUploadServer:
         action = match["action"]
         with self._lock:
             self.posts.append({**record, "action": action})
-        if action == "status":
+        if action == "logs":
+            if self.logs_delay:
+                time.sleep(self.logs_delay)
+            scripted = self.fail_logs
+            if scripted is not None:
+                self._reply(handler, scripted["status"], {}, **scripted.get("headers", {}))
+                return
+            with self._lock:
+                self.logs.append(record)
+            self._reply(handler, 200, {"ok": True})
+        elif action == "status":
             with self._lock:
                 scripted = self.status_responses.pop(0) if self.status_responses else None
             states = self.fail_status_states
@@ -138,11 +162,12 @@ class FakeUploadServer:
                 for entry in body["files"]:
                     self._counter += 1
                     n = self._counter
+                    url = f"{self.base_url}/put/{n}/{entry['path']}?X-Amz-Signature=fake{n}"
+                    self.signed_urls.append(url)
                     uploads.append(
                         {
                             "path": entry["path"],
-                            "url": f"{self.base_url}/put/{n}/{entry['path']}"
-                            f"?X-Amz-Signature=fake{n}",
+                            "url": url,
                             "headers": {"x-fake-sha256": entry["sha256"]},
                         }
                     )

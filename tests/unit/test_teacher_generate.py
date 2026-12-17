@@ -127,11 +127,18 @@ def test_failure_ratio_above_threshold_fails(fake_teacher, tmp_path):
 
 def test_failure_ratio_at_threshold_passes(fake_teacher, tmp_path):
     fake_teacher.script("/chat/completions", [fail_on("p3")])
+    seen: list[tuple[int, int, int]] = []
     summary = generate(
-        prompts(10), client_for(fake_teacher), tmp_path, params={}, max_failed_ratio=0.1
+        prompts(10),
+        client_for(fake_teacher),
+        tmp_path,
+        params={},
+        max_failed_ratio=0.1,
+        on_progress=lambda d, t, f: seen.append((d, t, f)),
     )
     assert summary.failed == 1
     assert summary.generated == 9
+    assert seen[-1] == (10, 10, 1)
 
 
 def test_auth_error_mid_run_stops_immediately(fake_teacher, tmp_path):
@@ -145,7 +152,7 @@ def test_cancellation_stops_submitting(fake_teacher, tmp_path):
     fake_teacher.delay = 0.02
     cancellation = Cancellation()
 
-    def on_progress(done, total):
+    def on_progress(done, total, failed):
         cancellation.request()
 
     workers = 2
@@ -179,15 +186,15 @@ def test_duplicate_prompts_are_requested_once(fake_teacher, tmp_path):
 
 
 def test_progress_is_reported_every_ten_and_at_the_end(fake_teacher, tmp_path):
-    seen: list[tuple[int, int]] = []
+    seen: list[tuple[int, int, int]] = []
     generate(
         prompts(23),
         client_for(fake_teacher),
         tmp_path,
         params={},
-        on_progress=lambda d, t: seen.append((d, t)),
+        on_progress=lambda d, t, f: seen.append((d, t, f)),
     )
-    assert seen == [(10, 23), (20, 23), (23, 23)]
+    assert seen == [(10, 23, 0), (20, 23, 0), (23, 23, 0)]
 
 
 def test_quota_exhausted_mid_run_stops_immediately(fake_teacher, tmp_path):

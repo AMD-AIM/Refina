@@ -263,22 +263,30 @@ def execute(ctx: RunContext) -> RunResult:
     preflight.check_writable(ctx.output_dir, "output")
     preflight.check_writable(ctx.work_dir, "work dir")
     preflight.check_space(ctx.output_dir)
-    engine.precheck(ctx)
+    ctx.uploader = engine.uploader(ctx)
+    ctx.uploader.start()
+    try:
+        engine.precheck(ctx)
 
-    specs = engine.dataset_specs(ctx)
-    events.stage("downloading")
-    for dest, spec in specs.items():
-        ctx.datasets[dest] = resolve(spec, ctx.cache_dir)
+        specs = engine.dataset_specs(ctx)
+        events.stage("downloading")
+        for dest, spec in specs.items():
+            ctx.datasets[dest] = resolve(spec, ctx.cache_dir)
+        downloaded = engine.download_progress(ctx)
+        if downloaded is not None:
+            ctx.uploader.progress("downloading", downloaded, final=True)
 
-    resolve_model_params(ctx)
-    engine.preflight(ctx)
+        resolve_model_params(ctx)
+        engine.preflight(ctx)
 
-    if ctx.cancellation.requested:
-        raise CancelledError("cancelled before the engine started")
+        if ctx.cancellation.requested:
+            raise CancelledError("cancelled before the engine started")
 
-    if not engine.manages_stages:
-        events.stage("training")
-    result = engine.run(ctx)
+        if not engine.manages_stages:
+            events.stage("training")
+        result = engine.run(ctx)
+    finally:
+        ctx.uploader.close()
     for artifact in result.artifacts:
         logger.info("artifact: %s", artifact)
     return result
