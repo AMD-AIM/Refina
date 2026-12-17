@@ -220,9 +220,9 @@ class _Deadline:
 
 
 def _cut(reply: requests.Response) -> None:
-    # urllib3 >= 2.3 shutdown() wakes a read blocked in another thread; close() may not.
+    # shutdown() wakes a read blocked in another thread; close() may not.
     try:
-        getattr(reply.raw, "shutdown", reply.close)()
+        reply.raw.shutdown()
     except Exception:  # noqa: BLE001 - the reader fails either way
         pass
 
