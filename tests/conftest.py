@@ -21,6 +21,7 @@ _CONTRACT_ENV = {
     "ACCELERATE_CONFIG_FILE",
     "INSTANCE_ID",
 }
+_PROXY_ENV = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 
 
 @pytest.fixture(autouse=True)
@@ -29,18 +30,36 @@ def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for var in list(os.environ):
         if var.startswith(("REFINA_", "TEACHER_", "DATASET_")) or var in _CONTRACT_ENV:
             monkeypatch.delenv(var, raising=False)
+        elif var.lower() in _PROXY_ENV:
+            monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NETRC", str(tmp_path / "no-netrc"))
     monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
     monkeypatch.setenv("REFINA_RUNS_DIR", str(tmp_path / "runs"))
     # Inside the image the default envs root holds real engine venvs, and the CLI
     # would exec into one of them, replacing the pytest process.
     monkeypatch.setenv("REFINA_ENVS_ROOT", str(tmp_path / "no-engine-envs"))
-    from refina import redact
+    # The default Harbor is a real Wuxi address; tests that want one start a fake.
+    monkeypatch.setenv("REFINA_MODELS_HARBOR", "0")
+    from refina import harbor, redact
 
+    harbor._unreachable.clear()
     saved = set(redact._SECRETS)
     yield
     redact._SECRETS.clear()
     redact._SECRETS.update(saved)
+    harbor._unreachable.clear()
+
+
+@pytest.fixture
+def fake_registry(monkeypatch: pytest.MonkeyPatch):
+    from tests.fake_registry import FakeRegistry
+
+    registry = FakeRegistry()
+    registry.base_url = registry.start()
+    monkeypatch.setenv("REFINA_MODELS_HARBOR", registry.base_url)
+    yield registry
+    registry.stop()
 
 
 class _EventCollector(logging.Handler):

@@ -383,6 +383,33 @@ def test_downloading_is_reported_first_with_rows_entering_generation(
     assert order == ["downloading", "generating", "training", "uploading"]
 
 
+def test_hub_student_adds_a_second_downloading_status_with_its_source(
+    fake_teacher,
+    setup,  # noqa: F811
+    report_env,
+    fake_registry,
+    monkeypatch,
+):
+    from tests.fake_registry import COMMIT, model_manifest
+
+    use_sft(monkeypatch, ScriptedSft(steps=10))
+    seed_rows(setup, 40)
+    manifest, blobs = model_manifest({"config.json": b"{}"}, "Qwen/Qwen2.5-0.5B-Instruct")
+    digest = fake_registry.add(f"Qwen--Qwen2.5-0.5B-Instruct--{COMMIT[:12]}", manifest, blobs)
+    setup["student"] = "hf://Qwen/Qwen2.5-0.5B-Instruct"
+    assert (
+        distill(fake_teacher, setup, "--dataset-max-samples", "30", "--model-revision", COMMIT)
+        == ExitCode.OK
+    )
+    first, second = report_env.progress("downloading")
+    assert first == {"rows": 30}
+    assert second["rows"] == 30
+    assert second["model_source"] == "harbor"
+    assert second["model_digest"] == digest
+    assert second["model_tag"] == f"Qwen--Qwen2.5-0.5B-Instruct--{COMMIT[:12]}"
+    assert isinstance(second["model_seconds"], float)
+
+
 def test_generating_progress_is_rate_limited_and_ends_at_total(
     fake_teacher,
     setup,  # noqa: F811

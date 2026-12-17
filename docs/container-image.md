@@ -91,6 +91,15 @@ sets `USE_HUB_KERNELS=NO`. The variable wins over `use_kernels: true` under
 `model_init`; to try Hub kernels, start the container with
 `-e USE_HUB_KERNELS=YES` and set `use_kernels: true` under `model_init`.
 
+Two more variables are read at run time but not set in the image, so their
+defaults apply. They control where `hf://` models come from before
+`HF_ENDPOINT` (see [model-artifacts.md](model-artifacts.md)):
+
+| variable | default | meaning |
+|---|---|---|
+| `REFINA_MODELS_HARBOR` | `http://10.5.10.12:1808` | registry asked first for `hf://` models; `0` turns it off |
+| `REFINA_MODELS_HARBOR_REPO` | `radeon-cloud-global/refina-models` | repository holding the model artifacts |
+
 ## Tag rule
 
 ```text
