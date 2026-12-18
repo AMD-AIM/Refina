@@ -276,7 +276,9 @@ def execute(ctx: RunContext) -> RunResult:
         if downloaded is not None:
             ctx.uploader.progress("downloading", downloaded, final=True)
 
-        resolve_model_params(ctx)
+        student = resolve_model_params(ctx)
+        if downloaded is not None and student:
+            ctx.uploader.progress("downloading", {**downloaded, **student}, final=True)
         engine.preflight(ctx)
 
         if ctx.cancellation.requested:
